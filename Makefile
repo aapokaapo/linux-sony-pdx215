@@ -4,6 +4,7 @@ kernel:
 	./scripts/build-kernel.sh
 check:
 	./scripts/build-kernel.sh --check
+	bash tests/config.sh
 configure:
 	./scripts/build-kernel.sh --configure
 modules:
