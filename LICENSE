@@ -1,0 +1,9 @@
+Existing licensing terms are preserved. See the SPDX identifiers and copyright
+notices in the individual source files. Linux kernel changes are governed by
+the applicable upstream Linux licensing terms, including the licensing rules
+for device-tree bindings and exported UAPI headers. Consult COPYING and
+LICENSES/ in the Linux checkout selected by kernel.version.
+
+Sony module sources are fetched separately under their original terms.
+This repository grants no additional rights to unmarked files or third-party
+materials. Firmware and signing keys are not distributed here.

@@ -1,0 +1,17 @@
+name: ARM64 kernel
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: fedora:45
+    steps:
+      - run: dnf -y install git make gcc clang llvm lld binutils bc bison flex openssl-devel elfutils-libelf-devel dwarves dtc python3 gzip util-linux kmod perl rsync patch findutils diffutils rpm-build
+      - uses: actions/checkout@v4
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: make check
+      - run: make bundle
+      - run: cd out/bundle && sha256sum --quiet -c SHA256SUMS
+      - if: github.event_name == 'workflow_dispatch'
+        run: make rpm
