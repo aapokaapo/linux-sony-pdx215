@@ -11,7 +11,7 @@ base=$stage/usr/lib/modules/$release
 build=(make -s -C "$out/src" ARCH=arm64 LLVM=1 O="$obj" -j"${JOBS:-$(nproc)}")
 "${build[@]}" modules
 # Enforce signing at installation time even when CONFIG_MODULE_SIG_ALL is off.
-"${build[@]}" INSTALL_MOD_PATH="$stage/usr" CONFIG_MODULE_SIG_ALL=y modules_install
+"${build[@]}" INSTALL_MOD_PATH="$stage/usr" INSTALL_MOD_STRIP=1 CONFIG_MODULE_SIG_ALL=y modules_install
 [[ ! -L $base/build ]] || unlink "$base/build"
 test -s "$base/kernel/drivers/regulator/qcom-refgen-regulator.ko"
 mkdir -p "$base/extra"

@@ -62,3 +62,14 @@ For a separate kernel packaging tree, run
 `scripts/apply-patches.sh --check /path/to/clean/tree`. Use `--apply`
 only on a disposable checkout of the pinned commit. The same ordered
 manifest is used for both modes. Keep upstream and patch revisions paired.
+
+## Choosing a module set
+
+Use `make` for the kernel and DTB or `make bundle` for the early drivers.
+The Fedora phone installer uses only the bundle. The regulator and display
+handover support the MSM panel. The haptic driver is optional for boot.
+Storage, ext4, Btrfs, Wi-Fi, WireGuard and the USB gadget are built in.
+
+Use `make distro` or `make rpm` for the full selection from Kconfig if your
+distribution needs extra peripherals. The build removes debug sections from
+the staging copies before signing. Keep the unstripped build tree for debugging.

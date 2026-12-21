@@ -51,6 +51,8 @@ for name in pdx-display-boot qcom-refgen-regulator cirrus_cs40l2x; do
     nm -u "$m/$name.ko" | awk '{print $NF}' | sort -u >"$m/$name.undefined"
     cut -f2 "$k/vmlinux.symvers" | sort -u >"$m/builtin.symbols"
     comm -23 "$m/$name.undefined" "$m/builtin.symbols" | cmp - /dev/null
+    # Strip only the staging copy before signing. Keep debug data in the build tree.
+    llvm-strip --strip-debug "$m/$name.ko"
     "$k/scripts/sign-file" sha256 "$k/certs/signing_key.pem" "$k/certs/signing_key.x509" "$m/$name.ko" "$ko"
     test "$(modinfo -F sig_hashalgo "$ko")" = sha256
 done
