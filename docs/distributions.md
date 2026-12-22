@@ -76,11 +76,18 @@ the staging copies before signing. Keep the unstripped build tree for debugging.
 
 ## Recovery, memory and storage
 
-The Qualcomm watchdog driver is built in. The PDX215 device tree
-deliberately omits the APSS watchdog. Reading its enable register at
-probe time caused a synchronous external abort on a retail XQ-BC52.
-Do not add this node from a downstream device tree. A driver alone
-does not provide a working hardware watchdog on this firmware.
+The Qualcomm watchdog driver is built in. The PDX215 device tree keeps
+the APSS watchdog **disabled**. The Sony Lahaina DTBs report SPI 0,
+level high, and a 4 KiB region at `0x17c10000`. The local
+[binding patch](../patches/power/watchdog.patch) describes the proposed
+SM8350 compatible with the KPSS fallback for offline validation.
+Remove the patch when upstream provides this compatible.
+
+Reading `WDT_EN` at `0x17c10008` caused a synchronous external abort
+during probe on a retail XQ-BC52. Keep this node disabled until the
+register layout and firmware access requirements have been verified.
+Both the kernel build and `make bindings` check the compiled status.
+No hardware watchdog is available through this node.
 A panic reboot delay such as `panic=10` applies only after a panic.
 
 PSI and zram are built in. No swap device is activated by the board

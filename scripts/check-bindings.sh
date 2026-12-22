@@ -18,9 +18,18 @@ check_binding() {
 }
 check_binding media/qcom,sm8250-venus.yaml patches/media/venus.patch
 check_binding usb/gpio-sbu-mux.yaml patches/usb/sbu.patch
+check_binding watchdog/qcom-wdt.yaml patches/power/watchdog.patch
 grep -q '^  non-pixel:' "$stage/tree/media/qcom,sm8250-venus.yaml"
 grep -q 'sony,sagami-sbu-mux' "$stage/tree/usb/gpio-sbu-mux.yaml"
+grep -q 'qcom,apss-wdt-sm8350' "$stage/tree/watchdog/qcom-wdt.yaml"
+dtb=out/standalone/pdx215.dtb
+wdt=/soc@0/watchdog@17c10000
+[[ $(fdtget -ts "$dtb" "$wdt" status) == disabled ]]
+[[ $(fdtget -ts "$dtb" "$wdt" compatible) == 'qcom,apss-wdt-sm8350 qcom,kpss-wdt' ]]
+[[ $(fdtget -tx "$dtb" "$wdt" reg) == '0 17c10000 0 1000' ]]
+[[ $(fdtget -tx "$dtb" "$wdt" interrupts) == '0 0 4' ]]
+[[ $(fdtget -tx "$dtb" "$wdt" clocks) == "$(fdtget -tx "$dtb" /clocks/sleep-clk phandle)" ]]
 dt-mk-schema -j "$stage/tree" > "$stage/schema.json"
-dt-validate -s "$stage/schema.json" out/standalone/pdx215.dtb >"$stage/check.log" 2>&1
+dt-validate -s "$stage/schema.json" "$dtb" >"$stage/check.log" 2>&1
 cat "$stage/check.log"
 test ! -s "$stage/check.log"

@@ -75,10 +75,9 @@ clang -E -nostdinc -I "$qcom" -I "$inc" -undef -D__DTS__ -I dts \
 dtc -q -I dts -O dtb -b 0 -i "$qcom" -i "$inc" -o "$out/pdx215.dtb" "$out/pdx215.pp"
 [[ $(fdtget "$out/pdx215.dtb" / compatible) == sony,pdx215* ]] || die 'unexpected DTB'
 [[ $(fdtget "$out/pdx215.dtb" /soc@0/usb@a600000 dr_mode) == otg ]] || die 'unexpected USB mode'
-# A probe of WDT_EN on a retail PDX215 triggered a synchronous external abort.
-if fdtget -p "$out/pdx215.dtb" /soc@0/watchdog@17c10000 >/dev/null 2>&1; then
-    die 'unexpected APSS watchdog, review firmware access before enabling this node'
-fi
+# WDT_EN reads abort on retail firmware. Missing status would enable probing.
+[[ $(fdtget -ts "$out/pdx215.dtb" /soc@0/watchdog@17c10000 status) == disabled ]] ||
+    die 'APSS watchdog must remain disabled on PDX215'
 # The handover module owns activation after the bootloader display is ready.
 for host in ae94000 ae96000; do
     node=/soc@0/display-subsystem@ae00000/dsi@$host

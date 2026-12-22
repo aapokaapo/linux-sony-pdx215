@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "sm8350-sony-xperia-sagami-pdx215.dts"
 
+// Sony Lahaina reports SPI 0 as level-high. Reading WDT_EN on a retail
+// XQ-BC52 caused a synchronous external abort during probe.
+&soc {
+    watchdog@17c10000 {
+        compatible = "qcom,apss-wdt-sm8350", "qcom,kpss-wdt";
+        reg = <0 0x17c10000 0 0x1000>;
+        clocks = <&sleep_clk>;
+        interrupts = <GIC_SPI 0 IRQ_TYPE_LEVEL_HIGH>;
+        status = "disabled";
+    };
+};
+
 / {
     pmic-glink {
         compatible = "qcom,sm8350-pmic-glink", "qcom,pmic-glink";
