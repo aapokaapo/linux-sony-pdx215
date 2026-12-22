@@ -1,0 +1,48 @@
+diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -2433,4 +2433,36 @@
+ }
+ 
++/*
++ * The Xperia 1 III advertises SMCCC 1.0 through PSCI, so the generic
++ * SMCCC 1.1 discovery path has no conduit. Its Haven firmware still
++ * implements the Qualcomm vendor UID and watchdog services over SMC.
++ * Keep the exception local to this board and verify the full UID.
++ */
++static bool qcom_scm_pdx215_haven(const uuid_t *qc_hyp_uuid)
++{
++	struct arm_smccc_res res;
++	struct device_node *np;
++	uuid_t uid;
++	bool smc;
++
++	if (!of_machine_is_compatible("sony,pdx215-generic") ||
++	    !of_machine_is_compatible("qcom,sm8350") ||
++	    arm_smccc_get_version() != ARM_SMCCC_VERSION_1_0 ||
++	    arm_smccc_1_1_get_conduit() != SMCCC_CONDUIT_NONE)
++		return false;
++
++	np = of_find_node_by_path("/psci");
++	if (!np)
++		return false;
++	smc = of_property_match_string(np, "method", "smc") == 0;
++	of_node_put(np);
++	if (!smc)
++		return false;
++
++	arm_smccc_smc(ARM_SMCCC_VENDOR_HYP_CALL_UID_FUNC_ID, 0, 0, 0, 0, 0, 0, 0, &res);
++	uid = smccc_res_to_uuid(res.a0, res.a1, res.a2, res.a3);
++	return uuid_equal(&uid, qc_hyp_uuid);
++}
++
+ static void qcom_scm_gunyah_wdt_init(struct qcom_scm *scm)
+ {
+@@ -2454,5 +2486,6 @@
+ 	if (!IS_ENABLED(CONFIG_HAVE_ARM_SMCCC_DISCOVERY) ||
+ 	    (!arm_smccc_hypervisor_has_uuid(&gunyah_uuid) &&
+-	     !arm_smccc_hypervisor_has_uuid(&qc_hyp_uuid)))
++	     !arm_smccc_hypervisor_has_uuid(&qc_hyp_uuid) &&
++	     !qcom_scm_pdx215_haven(&qc_hyp_uuid)))
+ 		return;
+ 

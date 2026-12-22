@@ -78,6 +78,8 @@ dtc -q -I dts -O dtb -b 0 -i "$qcom" -i "$inc" -o "$out/pdx215.dtb" "$out/pdx215
 # WDT_EN reads abort on retail firmware. Missing status would enable probing.
 [[ $(fdtget -ts "$out/pdx215.dtb" /soc@0/watchdog@17c10000 status) == disabled ]] ||
     die 'APSS watchdog must remain disabled on PDX215'
+[[ $(fdtget -ts "$out/pdx215.dtb" /psci method) == smc ]] ||
+    die 'unexpected PSCI method for Haven watchdog discovery'
 # The handover module owns activation after the bootloader display is ready.
 for host in ae94000 ae96000; do
     node=/soc@0/display-subsystem@ae00000/dsi@$host
@@ -89,6 +91,8 @@ done
 python3 -B scripts/check-graph.py
 [[ ${1:-} != --configure ]] || exit 0
 "${make_cmd[@]}" Image.gz modules_prepare
+grep -Fxq 'kernel/drivers/watchdog/gunyah_wdt.ko' "$obj/modules.builtin" ||
+    die 'missing Gunyah watchdog driver'
 boot=$obj/arch/arm64/boot
 gzip -dc "$boot/Image.gz" | cmp - "$boot/Image"
 cp kernel.version "$out/"

@@ -76,7 +76,22 @@ the staging copies before signing. Keep the unstripped build tree for debugging.
 
 ## Recovery, memory and storage
 
-The Qualcomm watchdog driver is built in. The PDX215 device tree keeps
+The built-in Gunyah driver uses the Haven hypervisor watchdog on the
+tested Xperia 1 III. Its firmware reports SMCCC 1.0. The local
+[SCM discovery patch](../patches/power/haven.patch) follows
+[Sony's UID query](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/drivers/virt/haven/hh_ctrl.c)
+only on this board with PSCI over SMC and no SMCCC 1.1 conduit.
+The full Qualcomm UID must match. Remove the fallback when upstream
+discovers this firmware. No synthetic watchdog DT node is needed.
+
+The driver supports 1 to 32 seconds. Temporary modules on an XQ-BC52
+confirmed registration, countdown under CPU load, keepalive and stop
+at 20 seconds. The counter reset during an idle interval. Automatic
+discovery at boot, suspend/resume and reset on expiry need further tests.
+Check `/sys/class/watchdog/watchdog0/identity` for `Gunyah Watchdog`
+before enabling a distribution policy. Opening the device arms it.
+
+The PDX215 device tree keeps
 the APSS watchdog **disabled**. The Sony Lahaina DTBs report SPI 0,
 level high, and a 4 KiB region at `0x17c10000`. The local
 [binding patch](../patches/power/watchdog.patch) describes the proposed
