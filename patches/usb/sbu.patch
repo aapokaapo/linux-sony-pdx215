@@ -1,0 +1,9 @@
+diff --git a/Documentation/devicetree/bindings/usb/gpio-sbu-mux.yaml b/Documentation/devicetree/bindings/usb/gpio-sbu-mux.yaml
+--- a/Documentation/devicetree/bindings/usb/gpio-sbu-mux.yaml
++++ b/Documentation/devicetree/bindings/usb/gpio-sbu-mux.yaml
+@@ -25,4 +25,5 @@
+           - onnn,fusb340
+           - pericom,pi3usb102
++          - sony,sagami-sbu-mux
+           - ti,tmuxhs4212
+       - const: gpio-sbu-mux

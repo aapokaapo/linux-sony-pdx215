@@ -1,0 +1,96 @@
+# Xperia 1 III hardware plan
+
+Target the XQ-BC52 with the kernel revision in [kernel.version](../kernel.version).
+Treat a successful build, a driver probe and an end-to-end hardware test as
+three separate milestones. The device tree describes wiring. Distribution
+packages provide firmware, audio controls, radio policy and applications.
+
+## Implementation and test order
+
+1. **Radios.** Reuse the PCIe WLAN power sequencer for the Bluetooth side of
+   QCA6490. Wire all four UART signals. Bring up NXP NCI separately from the
+   secure element. Verify cold boot with Wi-Fi active, Bluetooth discovery,
+   pairing, concurrent traffic and a read-only NFC tag scan.
+2. **Wired audio.** Add WCD9380 stereo output and headset input while
+   preserving the internal digital microphones. Verify jack insertion,
+   left/right playback at low gain, unplug, and both capture sources.
+   Bind the Cirrus amplifiers separately. Require matched speaker protection
+   data and validated I2S clocks before driving the internal speakers.
+3. **USB-C video.** Check the DP controller, QMP PHY, PMIC GLINK and SBU
+   switch against Sony wiring. Require both plug orientations, hotplug,
+   display sleep, and USB host/device regression tests.
+4. **Touch.** Preserve the bootloader state and the working event protocol.
+   A previous generic touchscreen bring-up caused a boot loop. Test a
+   read-only input path independently of panel and power sequencing.
+5. **Camera, flash, biometrics and positioning.** Identify silicon, rails,
+   clocks, interrupt ownership and firmware interfaces before enabling
+   individual devices. Require a working SM8350 capture pipeline before
+   attaching sensors. Verify positioning via the modem service interface.
+6. **Power and regression.** Measure idle current, suspend/resume and USB
+   charging with each device independently. Verify Wi-Fi, display, storage,
+   sound, sensors, haptics, keys, GPU and video after each change.
+
+Keep a known-good recovery image available. Test one subsystem at a time
+before combining changes on a phone. Keep personal radio addresses, vendor
+blobs, calibration data and modem partitions out of the source tree.
+
+## What is in this build
+
+The additions below have build and host checks. Device probe and functional
+tests on this kernel are pending. A registered controller alone does not
+prove that the corresponding peripheral works.
+
+| Function | Kernel implementation | What remains to verify |
+| --- | --- | --- |
+| Bluetooth | QCA HCI over GENI UART18 with CTS/RFR, WCN6855 shared power sequencing, BR/EDR, LE, HID, RFCOMM and PAN | Check the requested QCA rampatch and NVM against the board ID, the controller address and Wi-Fi coexistence. Use BlueZ on Linux. |
+| NFC | SN1X0 at I2C15 address 0x28 using the generic NXP NCI transport with the Sony rising-edge IRQ | Confirm CORE_RESET, CORE_INIT and tag reads. No secure element, payment support or firmware update procedure. |
+| USB-C DisplayPort | MSM DP, QMP combo PHY, GPIO SBU mux and DP Alt Mode, initially two lanes | Monitor hotplug, AUX readout, native modes and USB 3 traffic. DP audio has no sound-card route yet. |
+| Headset | RX0 stereo WCD playback, TX0/AIF2 headset capture, existing TX3/AIF1 internal capture | Check SoundWire startup and board mixer routing. ALSA policy belongs in the distribution. |
+| Speakers | CS35L41 I2C driver with both upstream amp nodes | Verify both probes, the shared reset and IRQ, firmware, protection profiles and I2S routing. No speaker playback route. |
+| Torch and flash | PM8350C channels 1 and 4, off at startup, 100 mA total torch, 200 mA total flash, 100 ms maximum pulse | Verify at minimum brightness first, then test timeout, shutdown and thermal behavior. No synchronized camera strobe. |
+| Touch | Explicit post-boot AC3792 client with 10 ms input polling while open, ten slots and a bounded 64-record FIFO read | Confirm multitouch, release, wake, latency and power use before changing the boot default. |
+| Camera clocks | SM8350 CAMCC with its MMCX/MX votes, clocks, resets and power domains | Check clock provider probe. There are no camera capture nodes. |
+
+## Hardware still missing
+
+* Camera capture needs an SM8350 CAMSS implementation, CCI validation, PM8008
+  supplies, per-sensor power sequences, CSI lane maps and sensor drivers.
+  Test a single unprocessed frame before adding autofocus, stabilization,
+  additional lenses or depth data. The separate TCS3490 RGB/IR sensor needs
+  its own IIO driver and verified switched rails. Do not substitute TCS3472.
+* The fingerprint SPI pins do not establish which sensor protocol or trusted
+  application is present. Establish ownership and an authorized enrollment
+  and verification interface before attaching a driver.
+* For GNSS, check for a modem location service over QRTR. Test a real fix
+  through a userspace client. Calls, SMS, IMS and data registration require
+  modem provisioning and userspace support. No serial GPS receiver is assumed.
+* Verify Qi charging with a pad and recorded battery current. A wireless
+  power-supply entry does not prove energy transfer. Leave reverse charging
+  off until thermal and current limits and the firmware interface are known.
+* Cold panel start, the other panel variant, deep suspend, Wi-Fi/BT wake and
+  reliable sustained hardware video transcoding still need separate tests.
+
+## Evidence and regression checks
+
+The pinned tree supplies the Sagami GPIO names and amplifier nodes, the
+SM8350 HDK DP graph, the SM8450 HDK WCN6855 supply layout and the SM8250
+MTP WCD9380 routes. Sony's stock XQ-BC52 base tree and overlays 6 and 12
+agree on the relevant UART and board wiring. The PM8350C switch mask is
+0x09 with zero-based channel numbers. The Linux binding uses one-based
+numbers. The [Sony Sagami configuration](https://github.com/sonyxperiadev/kernel-techpack-display/blob/49462d6b5930b0de8a6ad84136420fd6b4fcc257/config/sagamidispconf.h)
+selects the [active-high AUX enable](https://github.com/sonyxperiadev/kernel-techpack-display/blob/49462d6b5930b0de8a6ad84136420fd6b4fcc257/msm/dp/dp_power.c).
+The SBU binding names the board assembly because the exact switch IC is
+unknown. It uses the existing generic GPIO driver.
+
+Run `make check configure`, `make bindings` and `make bundle`. The
+[graph checks](../scripts/check-graph.py) inspect the compiled DTB, including
+both ends of physical links, shared power, polarity, flash limits and
+separate capture paths. The original DSI handover is still mandatory.
+
+For the optional touch experiment, stop any FIFO reader before creating
+the I2C client named `sec-ac3792`. The driver requires the PDX215 root
+compatible, controller at 0x990000, target 0x48, application mode, ID
+`ac 37 92` and dimensions 1644 × 3840. Only the FIFO and identification
+registers are read. There is no boot-time client, reset, regulator cycling,
+sense command or IRQ request. Remove the test client before resuming the
+FIFO reader. Do not force I2C access while a kernel driver owns the address.

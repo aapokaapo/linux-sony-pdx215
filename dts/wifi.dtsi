@@ -39,14 +39,13 @@
     wake-gpios = <&tlmm 96 GPIO_ACTIVE_LOW>;
 };
 
-/* Sagami QCA6490. Use the existing WCN6855 PCI power sequencer.
- * GPIO65 (Bluetooth) remains unclaimed. No antenna or RF override.
- */
+/* Shared QCA6490 power sequencer for PCIe WLAN and UART Bluetooth. */
 / {
 	wcn6855-pmu {
 		compatible = "qcom,wcn6855-pmu";
 		pinctrl-names = "default";
-		pinctrl-0 = <&wlan_en>;
+		pinctrl-0 = <&wlan_en &bt_en>;
+		bt-enable-gpios = <&tlmm 65 GPIO_ACTIVE_HIGH>;
 		wlan-enable-gpios = <&tlmm 64 GPIO_ACTIVE_HIGH>;
 		swctrl-gpios = <&tlmm 153 GPIO_ACTIVE_HIGH>;
 

@@ -42,6 +42,7 @@ postmarketOS packaging and the display handover. **Never flash Image.gz, a
 DTB or an RPM to a boot partition.** For the Fedora installer, boot image
 and dashboard use [PDX215](https://github.com/aapokaapo/PDX215).
 The phone port is experimental.
+See the [hardware plan and test status](docs/hardware.md) for per-device limits.
 
 ## Contributing
 

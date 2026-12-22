@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Sagami uses a discrete GPIO switch for the USB-C AUX pair. */
+/ {
+	sbu-mux {
+		compatible = "sony,sagami-sbu-mux", "gpio-sbu-mux";
+		enable-gpios = <&tlmm 54 GPIO_ACTIVE_HIGH>;
+		select-gpios = <&tlmm 55 GPIO_ACTIVE_HIGH>;
+		orientation-switch;
+		mode-switch;
+
+		port {
+			pdx_sbu_mux: endpoint {
+				remote-endpoint = <&pdx_sbu>;
+			};
+		};
+	};
+};
+
+/* The MDSS parent remains gated by the display handover. */
+&mdss_dp {
+	status = "okay";
+};
+
+/* Start with the HDK two-lane route so USB SuperSpeed can coexist. */
+&mdss_dp_out {
+	data-lanes = <0 1>;
+};

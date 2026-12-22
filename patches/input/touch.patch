@@ -1,0 +1,239 @@
+diff --git a/drivers/input/touchscreen/s6sy761.c b/drivers/input/touchscreen/s6sy761.c
+--- a/drivers/input/touchscreen/s6sy761.c
++++ b/drivers/input/touchscreen/s6sy761.c
+@@ -13,4 +13,5 @@
+ #include <linux/irq.h>
+ #include <linux/module.h>
++#include <linux/of_address.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
+@@ -105,5 +106,7 @@
+ 	struct touchscreen_properties prop;
+ 
+-	u8 data[S6SY761_EVENT_SIZE * S6SY761_EVENT_COUNT];
++	/* AC3792 can return one record followed by up to 63 more. */
++	u8 data[S6SY761_EVENT_SIZE * (S6SY761_MASK_LEFT_EVENTS + 1)];
++	bool retained;
+ 
+ 	u16 devid;
+@@ -151,4 +154,8 @@
+ 	u16 y = (event[2] << 4) | (event[3] & S6SY761_MASK_Y);
+ 
++	if (sdata->retained && (x > input_abs_get_max(sdata->input, ABS_MT_POSITION_X) ||
++				y > input_abs_get_max(sdata->input, ABS_MT_POSITION_Y)))
++		return;
++
+ 	input_mt_slot(sdata->input, tid);
+ 
+@@ -160,4 +167,6 @@
+ 	input_report_abs(sdata->input, ABS_MT_PRESSURE, z);
+ 
++	if (sdata->retained)
++		input_mt_sync_frame(sdata->input);
+ 	input_sync(sdata->input);
+ }
+@@ -169,4 +178,6 @@
+ 	input_mt_report_slot_state(sdata->input, MT_TOOL_FINGER, false);
+ 
++	if (sdata->retained)
++		input_mt_sync_frame(sdata->input);
+ 	input_sync(sdata->input);
+ }
+@@ -181,4 +192,7 @@
+ 
+ 	tid = ((event[0] & S6SY761_MASK_TID) >> 2) - 1;
++	if (tid >= sdata->tx_channel)
++		return;
++
+ 	touch_state = (event[0] & S6SY761_MASK_TOUCH_STATE) >> 6;
+ 
+@@ -400,4 +414,77 @@
+ }
+ 
++/*
++ * AC3792 uses the same coordinate format but the panel and touchscreen
++ * have already been brought up together. Do not reset either device, cycle
++ * supplies, send sense commands or depend on an interrupt during handover.
++ * Only an explicit I2C client created after boot can select this path.
++ */
++static int ac3792_identify(struct s6sy761_data *sdata,
++			   unsigned int *max_x, unsigned int *max_y)
++{
++	struct i2c_client *client = sdata->client;
++	u8 buf[S6SY761_PANEL_ID_SIZE];
++	struct resource res;
++	int ret;
++
++	if (client->addr != 0x48 || !of_machine_is_compatible("sony,pdx215-generic") ||
++	    !client->adapter->dev.of_node ||
++	    of_address_to_resource(client->adapter->dev.of_node, 0, &res) ||
++	    res.start != 0x990000)
++		return -ENODEV;
++
++	ret = i2c_smbus_read_byte_data(client, S6SY761_BOOT_STATUS);
++	if (ret != S6SY761_BS_APPLICATION)
++		return ret < 0 ? ret : -ENODEV;
++
++	ret = i2c_smbus_read_i2c_block_data(client, S6SY761_DEVICE_ID,
++					   S6SY761_DEVID_SIZE, buf);
++	if (ret != S6SY761_DEVID_SIZE || memcmp(buf, "\xac\x37\x92", 3))
++		return ret < 0 ? ret : -ENODEV;
++
++	ret = i2c_smbus_read_i2c_block_data(client, S6SY761_PANEL_INFO,
++					   S6SY761_PANEL_ID_SIZE, buf);
++	if (ret != S6SY761_PANEL_ID_SIZE || get_unaligned_be16(buf) != 1644 ||
++	    get_unaligned_be16(buf + 2) != 3840)
++		return ret < 0 ? ret : -ENODEV;
++
++	sdata->devid = 0x3792;
++	sdata->tx_channel = S6SY761_MAX_FINGERS;
++	*max_x = 1643;
++	*max_y = 3839;
++
++	return 0;
++}
++
++static void ac3792_poll(struct input_dev *input)
++{
++	struct s6sy761_data *sdata = input_get_drvdata(input);
++	unsigned int i, left;
++	int ret;
++
++	ret = i2c_smbus_read_i2c_block_data(sdata->client, S6SY761_READ_ONE_EVENT,
++					   S6SY761_EVENT_SIZE, sdata->data);
++	if (ret != S6SY761_EVENT_SIZE)
++		goto drop;
++	if (!sdata->data[0])
++		return;
++
++	left = sdata->data[S6SY761_EVENT_SIZE - 1] & S6SY761_MASK_LEFT_EVENTS;
++	if (left && s6sy761_read_events(sdata, left))
++		goto drop;
++	s6sy761_handle_events(sdata, left + 1);
++	return;
++
++drop:
++	/* A short transfer may have consumed a release from the FIFO. */
++	for (i = 0; i < sdata->tx_channel; i++) {
++		input_mt_slot(input, i);
++		input_mt_report_slot_state(input, MT_TOOL_FINGER, false);
++	}
++	input_mt_sync_frame(input);
++	input_sync(input);
++	dev_warn_ratelimited(&sdata->client->dev, "touch FIFO read failed\n");
++}
++
+ static int s6sy761_probe(struct i2c_client *client)
+ {
+@@ -418,17 +505,22 @@
+ 	sdata->client = client;
+ 
+-	sdata->regulators[S6SY761_REGULATOR_VDD].supply = "vdd";
+-	sdata->regulators[S6SY761_REGULATOR_AVDD].supply = "avdd";
+-	err = devm_regulator_bulk_get(&client->dev,
+-				      ARRAY_SIZE(sdata->regulators),
+-				      sdata->regulators);
+-	if (err)
+-		return err;
++	sdata->retained = !strcmp(client->name, "sec-ac3792");
++	if (sdata->retained) {
++		err = ac3792_identify(sdata, &max_x, &max_y);
++	} else {
++		sdata->regulators[S6SY761_REGULATOR_VDD].supply = "vdd";
++		sdata->regulators[S6SY761_REGULATOR_AVDD].supply = "avdd";
++		err = devm_regulator_bulk_get(&client->dev,
++					      ARRAY_SIZE(sdata->regulators),
++					      sdata->regulators);
++		if (err)
++			return err;
++
++		err = devm_add_action_or_reset(&client->dev, s6sy761_power_off, sdata);
++		if (err)
++			return err;
+ 
+-	err = devm_add_action_or_reset(&client->dev, s6sy761_power_off, sdata);
+-	if (err)
+-		return err;
+-
+-	err = s6sy761_hw_init(sdata, &max_x, &max_y);
++		err = s6sy761_hw_init(sdata, &max_x, &max_y);
++	}
+ 	if (err)
+ 		return err;
+@@ -438,8 +530,10 @@
+ 		return -ENOMEM;
+ 
+-	sdata->input->name = S6SY761_DEV_NAME;
++	sdata->input->name = sdata->retained ? "Samsung AC3792" : S6SY761_DEV_NAME;
+ 	sdata->input->id.bustype = BUS_I2C;
+-	sdata->input->open = s6sy761_input_open;
+-	sdata->input->close = s6sy761_input_close;
++	if (!sdata->retained) {
++		sdata->input->open = s6sy761_input_open;
++		sdata->input->close = s6sy761_input_close;
++	}
+ 
+ 	input_set_abs_params(sdata->input, ABS_MT_POSITION_X, 0, max_x, 0, 0);
+@@ -451,6 +545,6 @@
+ 	touchscreen_parse_properties(sdata->input, true, &sdata->prop);
+ 
+-	if (!input_abs_get_max(sdata->input, ABS_X) ||
+-	    !input_abs_get_max(sdata->input, ABS_Y)) {
++	if (!input_abs_get_max(sdata->input, ABS_MT_POSITION_X) ||
++	    !input_abs_get_max(sdata->input, ABS_MT_POSITION_Y)) {
+ 		dev_warn(&client->dev, "the axis have not been set\n");
+ 	}
+@@ -463,4 +557,13 @@
+ 	input_set_drvdata(sdata->input, sdata);
+ 
++	if (sdata->retained) {
++		err = input_setup_polling(sdata->input, ac3792_poll);
++		if (err)
++			return err;
++
++		input_set_poll_interval(sdata->input, 10);
++		return input_register_device(sdata->input);
++	}
++
+ 	err = input_register_device(sdata->input);
+ 	if (err)
+@@ -481,5 +584,8 @@
+ static void s6sy761_remove(struct i2c_client *client)
+ {
+-	pm_runtime_disable(&client->dev);
++	struct s6sy761_data *sdata = i2c_get_clientdata(client);
++
++	if (!sdata->retained)
++		pm_runtime_disable(&client->dev);
+ }
+ 
+@@ -488,4 +594,7 @@
+ 	struct s6sy761_data *sdata = dev_get_drvdata(dev);
+ 
++	if (sdata->retained)
++		return 0;
++
+ 	return i2c_smbus_write_byte_data(sdata->client,
+ 				S6SY761_APPLICATION_MODE, S6SY761_APP_SLEEP);
+@@ -496,4 +605,7 @@
+ 	struct s6sy761_data *sdata = dev_get_drvdata(dev);
+ 
++	if (sdata->retained)
++		return 0;
++
+ 	return i2c_smbus_write_byte_data(sdata->client,
+ 				S6SY761_APPLICATION_MODE, S6SY761_APP_NORMAL);
+@@ -527,4 +639,7 @@
+ 	int err;
+ 
++	if (sdata->retained)
++		return 0;
++
+ 	err = s6sy761_power_on(sdata);
+ 	if (err)
+@@ -559,4 +674,5 @@
+ static const struct i2c_device_id s6sy761_id[] = {
+ 	{ .name = "s6sy761" },
++	{ .name = "sec-ac3792" },
+ 	{ }
+ };

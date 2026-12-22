@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* QCA6490 shares the WCN6855 PMU and RF rails with PCIe WLAN. */
+&tlmm {
+	bt_en: bt-en-state {
+		pins = "gpio65";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	bt_uart: bt-uart-state {
+		cts-rx-pins {
+			pins = "gpio68", "gpio71";
+			function = "qup18";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		rfr-pins {
+			pins = "gpio69";
+			function = "qup18";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		tx-pins {
+			pins = "gpio70";
+			function = "qup18";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+};
+
+&uart18 {
+	pinctrl-0 = <&bt_uart>;
+	status = "okay";
+
+	bluetooth {
+		compatible = "qcom,wcn6855-bt";
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn_0p8>;
+		vddaon-supply = <&vreg_pmu_aon_0p8>;
+		vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
+		vddwlmx-supply = <&vreg_pmu_wlmx_0p8>;
+		vddbtcmx-supply = <&vreg_pmu_btcmx_0p8>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+		vddrfa1p7-supply = <&vreg_pmu_rfa_1p7>;
+	};
+};
+
+/* SN1X0 NCI transport only. The separate SPI secure element stays unused. */
+&i2c15 {
+	nfc@28 {
+		compatible = "nxp,nxp-nci-i2c";
+		reg = <0x28>;
+		interrupts-extended = <&tlmm 87 IRQ_TYPE_EDGE_RISING>;
+		enable-gpios = <&tlmm 62 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&tlmm 86 GPIO_ACTIVE_HIGH>;
+	};
+};

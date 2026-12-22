@@ -31,6 +31,10 @@
                 reg = <1>;
                 pdx_ss: endpoint { remote-endpoint = <&usb_1_qmpphy_out>; };
             };
+            port@2 {
+                reg = <2>;
+                pdx_sbu: endpoint { remote-endpoint = <&pdx_sbu_mux>; };
+            };
         };
     };
 };
@@ -68,8 +72,10 @@
 
 #include "haptic.dtsi"
 #include "display.dtsi"
+#include "displayport.dtsi"
 #include "pdx215-reboot.dtsi"
 #include "wifi.dtsi"
+#include "radios.dtsi"
 #include "led.dtsi"
 
 /* Preserve the firmware scanout mapping while MDSS joins the DMA domain. */

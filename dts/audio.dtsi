@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* PDX215 internal microphones. VA supplies the TX frame clock. */
+/* PDX215 internal microphones and analog headset. VA supplies the TX frame clock. */
 / {
 	/* Sony powers the digital capsules from WCD938x bias outputs. */
 	wcd: audio-codec {
@@ -24,16 +24,46 @@
 		compatible = "qcom,sm8350-sndcard", "qcom,sm8250-sndcard";
 		model = "Xperia-PDX215";
 
-		aux-devs = <&wcd>;
 		audio-routing = "VA DMIC0", "MIC BIAS3",
 				"VA DMIC3", "MIC BIAS1",
 				"TX DMIC0", "VA DMIC0",
-				"TX DMIC3", "VA DMIC3";
+				"TX DMIC3", "VA DMIC3",
+				"IN1_HPHL", "HPHL_OUT",
+				"IN2_HPHR", "HPHR_OUT",
+				"AMIC2", "MIC BIAS2",
+				"TX SWR_ADC1", "ADC2_OUTPUT";
 
 		mm1-dai-link {
 			link-name = "MultiMedia1";
 			cpu {
 				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		wcd-playback-dai-link {
+			link-name = "WCD Playback";
+			cpu {
+				sound-dai = <&q6afedai RX_CODEC_DMA_RX_0>;
+			};
+			platform {
+				sound-dai = <&q6routing>;
+			};
+			codec {
+				sound-dai = <&wcd 0>, <&swr1 0>, <&rxmacro 0>;
+			};
+		};
+
+		/* Keep TX3/AIF1 dedicated to the onboard digital microphones. */
+		wcd-capture-dai-link {
+			link-name = "WCD Capture";
+			cpu {
+				sound-dai = <&q6afedai TX_CODEC_DMA_TX_0>;
+			};
+			platform {
+				sound-dai = <&q6routing>;
+			};
+			codec {
+				sound-dai = <&wcd 1>, <&swr2 0>, <&txmacro 1>;
 			};
 		};
 
