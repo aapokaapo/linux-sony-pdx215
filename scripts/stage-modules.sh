@@ -15,6 +15,9 @@ build=(make -s -C "$out/src" ARCH=arm64 LLVM=1 O="$obj" -j"${JOBS:-$(nproc)}")
 "${build[@]}" INSTALL_MOD_PATH="$stage/usr" INSTALL_MOD_STRIP=1 CONFIG_MODULE_SIG_ALL=y modules_install
 [[ ! -L $base/build ]] || unlink "$base/build"
 test -s "$base/kernel/drivers/regulator/qcom-refgen-regulator.ko"
+for driver in nfsd ksmbd; do
+    test -n "$(find "$base/kernel/fs" -name "$driver.ko" -print -quit)"
+done
 mkdir -p "$base/extra"
 install -m644 "$obj"/signed/{cirrus_cs40l2x,pdx-display-boot}.ko "$base/extra/"
 install -Dm644 "$obj/arch/arm64/boot/Image.gz" "$base/vmlinuz"

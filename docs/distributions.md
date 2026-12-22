@@ -73,3 +73,27 @@ Storage, ext4, Btrfs, Wi-Fi, WireGuard and the USB gadget are built in.
 Use `make distro` or `make rpm` for the full selection from Kconfig if your
 distribution needs extra peripherals. The build removes debug sections from
 the staging copies before signing. Keep the unstripped build tree for debugging.
+
+## Recovery, memory and storage
+
+The Qualcomm watchdog driver is built in. The PDX215 device tree
+deliberately omits the APSS watchdog. Reading its enable register at
+probe time caused a synchronous external abort on a retail XQ-BC52.
+Do not add this node from a downstream device tree. A driver alone
+does not provide a working hardware watchdog on this firmware.
+A panic reboot delay such as `panic=10` applies only after a panic.
+
+PSI and zram are built in. No swap device is activated by the board
+code. Zram writeback and zswap are disabled. The distribution can
+configure compressed RAM swap with zram-generator.
+
+Device mapper, dm-crypt, AES-XTS and USB Attached SCSI are built in.
+Encrypted volumes still require key management and userspace tools.
+A root volume needs an unlock step in the initramfs. UAS requires
+support from the enclosure, drive and USB link.
+
+IPv4 and IPv6 iptables support and bridge netfilter are built in.
+Use the nftables backend. This does not enable legacy xtables.
+NFS and SMB servers are optional signed modules in the full
+`make distro` tree. They need server tools and an explicit export or
+share configuration. The small early-boot bundle omits these modules.
