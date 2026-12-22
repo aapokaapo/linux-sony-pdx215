@@ -66,6 +66,8 @@ if not {'orientation-switch', 'mode-switch'} <= set(props(mux)):
 qup = '/soc@0/geniqup@8c0000'
 uart = qup + '/serial@890000'
 pins = tlmm + '/bt-uart-state'
+expect('/aliases', 'serial0', uart, 's')
+expect(uart, 'compatible', 'qcom,geni-uart', 's')
 expect(uart, 'status', 'okay', 's')
 expect(uart, 'pinctrl-0', get(pins, 'phandle'))
 for group, names in [('cts-rx', 'gpio68 gpio71'), ('rfr', 'gpio69'), ('tx', 'gpio70')]:

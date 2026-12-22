@@ -36,13 +36,24 @@ blobs, calibration data and modem partitions out of the source tree.
 
 ## What is in this build
 
-The additions below have build and host checks. Device probe and functional
-tests on this kernel are pending. A registered controller alone does not
-prove that the corresponding peripheral works.
+The additions below have build and host checks. A focused XQ-BC52 test
+enabled only the Wi-Fi and Bluetooth changes on a working Fedora system.
+GENI registered UART18 as ttyHS0 via the serial0 alias. Without a serial
+alias the driver failed with "Invalid line -19". BlueZ discovered nearby
+devices with Wi-Fi active. Pairing, sustained traffic and the complete
+board configuration still need hardware tests.
+
+For this WCN6855 revision, include qca/wcnhpbtfw10.tlv and
+qca/wcnhpnv10.bin in the initramfs if the built-in driver probes before
+the root filesystem is available. The upstream driver tried the board
+file wcnhpnv10.b48 and fell back to the generic NVM. Keep the firmware
+names intact. If the controller lacks a unique address, provide one
+per device through the Bluetooth management API. Never ship a shared
+address in the device tree.
 
 | Function | Kernel implementation | What remains to verify |
 | --- | --- | --- |
-| Bluetooth | QCA HCI over GENI UART18 with CTS/RFR, WCN6855 shared power sequencing, BR/EDR, LE, HID, RFCOMM and PAN | Check the requested QCA rampatch and NVM against the board ID, the controller address and Wi-Fi coexistence. Use BlueZ on Linux. |
+| Bluetooth | QCA HCI over GENI UART18 with CTS/RFR, WCN6855 shared power sequencing, BR/EDR, LE, HID, RFCOMM and PAN | Verify board-specific calibration, cold power-on, pairing, suspend and concurrent transfers. |
 | NFC | SN1X0 at I2C15 address 0x28 using the generic NXP NCI transport with the Sony rising-edge IRQ | Confirm CORE_RESET, CORE_INIT and tag reads. No secure element, payment support or firmware update procedure. |
 | USB-C DisplayPort | MSM DP, QMP combo PHY, GPIO SBU mux and DP Alt Mode, initially two lanes | Monitor hotplug, AUX readout, native modes and USB 3 traffic. DP audio has no sound-card route yet. |
 | Headset | RX0 stereo WCD playback, TX0/AIF2 headset capture, existing TX3/AIF1 internal capture | Check SoundWire startup and board mixer routing. ALSA policy belongs in the distribution. |

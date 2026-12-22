@@ -1,4 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
+/* GENI needs a valid line number even when the UART only serves serdev. */
+/ {
+	aliases {
+		serial0 = &uart18;
+	};
+};
+
 /* QCA6490 shares the WCN6855 PMU and RF rails with PCIe WLAN. */
 &tlmm {
 	bt_en: bt-en-state {
