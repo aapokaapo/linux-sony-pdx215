@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Export only distribution inputs. Never ship a signing key or the build tree.
 set -euo pipefail
 umask 077

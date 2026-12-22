@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Validate the actual compiled DTB against the upstream and local schemas.
 set -euo pipefail
 cd "$(dirname "$0")/.."

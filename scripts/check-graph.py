@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
 """Check resolved connector graph, including both ends of each physical link."""
 import subprocess
 from pathlib import Path

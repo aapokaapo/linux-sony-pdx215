@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 .DEFAULT_GOAL := kernel
 .PHONY: kernel check configure modules bundle distro rpm bindings
 kernel:

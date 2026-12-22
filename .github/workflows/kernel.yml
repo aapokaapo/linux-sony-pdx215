@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 name: ARM64 kernel
 on: [push, pull_request, workflow_dispatch]
 permissions:

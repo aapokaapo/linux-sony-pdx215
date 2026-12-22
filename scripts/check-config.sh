@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Compare feature choices while allowing Kconfig's compiler metadata to vary.
 set -euo pipefail
 here=$(dirname "$(realpath "$0")")

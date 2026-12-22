@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 /* Sagami already enables CDSP, SLPI, MPSS and IPA. */
 /* GENI I2C4 needs GPI DMA for the touch controller. */
 &gpi_dma0 { status = "okay"; };

@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Called from scripts/build-kernel.sh with the complete patch series still applied.
 set -euo pipefail
 umask 077

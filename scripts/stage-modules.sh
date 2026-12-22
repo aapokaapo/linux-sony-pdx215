@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Run with the patches still applied. Never install to the build host.
 set -euo pipefail
 out=$PWD/out/standalone

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Prepare the Sony a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd sources for Kbuild.
 set -euo pipefail
 m=out/standalone/build/pdx-modules

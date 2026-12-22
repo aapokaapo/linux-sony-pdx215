@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Standalone ARM64 build. No initramfs, firmware, Fedora, or boot partition.
 set -euo pipefail
 umask 077

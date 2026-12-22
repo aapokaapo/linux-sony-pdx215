@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
 # Fetch into private staging directories. Never reset an existing checkout.
 set -euo pipefail
 umask 077

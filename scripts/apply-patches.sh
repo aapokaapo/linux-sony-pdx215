@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
 # The default only checks. --apply requires an explicit disposable worktree.
 set -euo pipefail
 export LC_ALL=C

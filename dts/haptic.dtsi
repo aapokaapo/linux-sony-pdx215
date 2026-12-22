@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0-only
 /* Xperia 1 III, Sony overlays o6 and o12. */
 &i2c17 {
     haptics@40 {

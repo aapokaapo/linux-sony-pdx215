@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-only
 # The kernel build has already signed the final .ko bytes.
 %global debug_package %{nil}
 %global __os_install_post %{nil}

@@ -41,4 +41,11 @@ See [distribution integration](docs/distributions.md) for Debian, Fedora and
 postmarketOS packaging and the display handover. **Never flash Image.gz, a
 DTB or an RPM to a boot partition.** For the Fedora installer, boot image
 and dashboard use [PDX215](https://github.com/aapokaapo/PDX215).
-The phone port is experimental. See [licensing](LICENSE).
+The phone port is experimental.
+
+## Contributing
+
+Start with the [contribution guide](CONTRIBUTING.md) for host tests, patch checks and
+upstream submission. Read the [code of conduct](CODE_OF_CONDUCT.md) and
+[security reporting instructions](SECURITY.md). Original project work is licensed
+under [GPL-2.0-only](LICENSE). See [licensing and sources](LICENSING.md) for exceptions.
