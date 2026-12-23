@@ -139,6 +139,27 @@ zero output power and the voltage monitor flag stayed set. Absolute
 monitor calibration and limiting under load remain unverified. The
 diagnostic SD1 probe is separate from this playback-only build.
 
+A second diagnostic build sampled the DSP output (DSPTX1) and VMON
+in the same SD1 frames. For each side and input it used three 20 ms
+captures with the analog index at 0 and protected level at 20 (−46 dB).
+The table gives median RMS projections at the selected frequencies.
+
+| Side | Marker | S16 input peak | DSPTX1 counts | VMON counts |
+|---|---:|---:|---:|---:|
+| L | 1500 Hz | 2048 | 1968.03 | 1.104 |
+| L | 1500 Hz | 4096 | 3935.89 | 2.153 |
+| R | 1000 Hz | 2048 | 1426.39 | 0.729 |
+| R | 1000 Hz | 4096 | 2854.59 | 1.515 |
+
+DSPTX1 returned zeros during all six silent captures. Its median tone
+response changed by 6.02 dB on L and 6.03 dB on R for a 6.02 dB input
+step. One L capture at peak 4096 was still rising within the window.
+Both channels also showed a component consistent with 48 Hz during
+the tones. Its role is unknown. Different test frequencies preclude
+a channel balance comparison. The raw DSP and voltage counts use
+different scales. These results cannot establish absolute gain or
+qualify the protection limiter.
+
 The PDX215 guard reads both chips directly before output and on each
 poll during the ramp, then at 100 ms intervals. It requires the [Sony PDX215 overlay](https://github.com/sonyxperiadev/kernel-sony-msm-5.4-common/blob/bc2e2f92a841dda3b62698264741b48001407203/dtbo-pdx215.img)
 boost FET peak of 4000 mA (IPK field 0x40) and the [Sony driver defaults](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/kernel-modules/cs35l41/sound/soc/codecs/cs35l41-tables.c#L63-L94)
