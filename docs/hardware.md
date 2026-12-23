@@ -160,6 +160,15 @@ a channel balance comparison. The raw DSP and voltage counts use
 different scales. These results cannot establish absolute gain or
 qualify the protection limiter.
 
+The measurements used the digital amplifier return without microphone
+capture. Across 12 tone windows the estimated 48 Hz peak stayed between
+290.27 and 290.71 S16 counts, even when the input amplitude doubled.
+Earlier tests with a digital marker and muted speaker outputs gave
+290.69 on L and 290.68 on R. These observations favor an internal
+signal over acoustic pickup. A [Cirrus patent](https://patents.google.com/patent/US10582300B2/en)
+describes a 48 Hz pilot for estimating coil temperature. The precise
+purpose of this component in the Sony firmware remains unconfirmed.
+
 The PDX215 guard reads both chips directly before output and on each
 poll during the ramp, then at 100 ms intervals. It requires the [Sony PDX215 overlay](https://github.com/sonyxperiadev/kernel-sony-msm-5.4-common/blob/bc2e2f92a841dda3b62698264741b48001407203/dtbo-pdx215.img)
 boost FET peak of 4000 mA (IPK field 0x40) and the [Sony driver defaults](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/kernel-modules/cs35l41/sound/soc/codecs/cs35l41-tables.c#L63-L94)
