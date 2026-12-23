@@ -1,0 +1,153 @@
+diff --git a/sound/soc/qcom/qdsp6/q6asm.c b/sound/soc/qcom/qdsp6/q6asm.c
+--- a/sound/soc/qcom/qdsp6/q6asm.c
++++ b/sound/soc/qcom/qdsp6/q6asm.c
+@@ -259,6 +259,14 @@
+ 	u32	status;
+ 	u32	buf_addr_lsw;
+ 	u32	buf_addr_msw;
++	u32	mem_map_handle;
++};
++
++struct asm_data_cmd_write_v2_done {
++	u32	buf_addr_lsw;
++	u32	buf_addr_msw;
++	u32	mem_map_handle;
++	u32	status;
+ };
+ 
+ struct asm_stream_cmd_open_read_v3 {
+@@ -418,7 +426,7 @@
+ 	if (rc < 0)
+ 		return rc;
+ 
+-	ac->port[dir].mem_map_handle = 0;
++	WRITE_ONCE(ac->port[dir].mem_map_handle, 0);
+ 
+ 	return 0;
+ }
+@@ -734,8 +742,9 @@
+ 	case ASM_DATA_EVENT_WRITE_DONE_V2:
+ 		client_event = ASM_CLIENT_EVENT_DATA_WRITE_DONE;
+ 		if (ac->io_mode & ASM_SYNC_IO_MODE) {
++			const struct asm_data_cmd_write_v2_done *done = data->payload;
+ 			phys_addr_t phys;
+-			int token = hdr->token & ASM_WRITE_TOKEN_MASK;
++			u32 token = hdr->token & ASM_WRITE_TOKEN_MASK;
+ 
+ 			guard(spinlock_irqsave)(&ac->lock);
+ 
+@@ -746,10 +755,22 @@
+ 				goto done;
+ 			}
+ 
++			if (token >= port->num_periods ||
++			    data->payload_size < (int)sizeof(*done)) {
++				ret = -EINVAL;
++				goto done;
++			}
++
++			if (done->status) {
++				ret = -EIO;
++				goto done;
++			}
+ 			phys = port->buf[token].phys;
+ 
+-			if (lower_32_bits(phys) != result->opcode ||
+-			    upper_32_bits(phys) != result->status) {
++			if (!done->mem_map_handle ||
++			    done->mem_map_handle != READ_ONCE(port->mem_map_handle) ||
++			    lower_32_bits(phys) != done->buf_addr_lsw ||
++			    upper_32_bits(phys) != done->buf_addr_msw) {
+ 				dev_err(ac->dev, "Expected addr %pa\n",
+ 					&port->buf[token].phys);
+ 				ret = -EINVAL;
+@@ -771,10 +792,20 @@
+ 				goto done;
+ 			}
+ 
++			if (hdr->token >= port->num_periods ||
++			    data->payload_size < (int)sizeof(*done)) {
++				ret = -EINVAL;
++				goto done;
++			}
++			if (done->status) {
++				ret = -EIO;
++				goto done;
++			}
+ 			phys = port->buf[hdr->token].phys;
+-			atomic_set(&port->hw_ptr, hdr->token + 1);
+-
+-			if (upper_32_bits(phys) != done->buf_addr_msw ||
++
++			if (!done->mem_map_handle ||
++			    done->mem_map_handle != READ_ONCE(port->mem_map_handle) ||
++			    upper_32_bits(phys) != done->buf_addr_msw ||
+ 			    lower_32_bits(phys) != done->buf_addr_lsw) {
+ 				dev_err(ac->dev, "Expected addr %pa %08x-%08x\n",
+ 					&port->buf[hdr->token].phys,
+@@ -783,6 +814,7 @@
+ 				ret = -EINVAL;
+ 				goto done;
+ 			}
++			atomic_set(&port->hw_ptr, hdr->token + 1);
+ 		}
+ 
+ 		break;
+@@ -845,13 +877,13 @@
+ 	case ASM_CMDRSP_SHARED_MEM_MAP_REGIONS:
+ 		ac->result.status = 0;
+ 		ac->result.opcode = hdr->opcode;
+-		port->mem_map_handle = result->opcode;
++		WRITE_ONCE(port->mem_map_handle, result->opcode);
+ 		wake_up(&a->mem_wait);
+ 		break;
+ 	case ASM_CMD_SHARED_MEM_UNMAP_REGIONS:
+ 		ac->result.opcode = hdr->opcode;
+ 		ac->result.status = 0;
+-		port->mem_map_handle = 0;
++		WRITE_ONCE(port->mem_map_handle, 0);
+ 		wake_up(&a->mem_wait);
+ 		break;
+ 	default:
+diff --git a/sound/soc/qcom/qdsp6/q6asm-dai.c b/sound/soc/qcom/qdsp6/q6asm-dai.c
+--- a/sound/soc/qcom/qdsp6/q6asm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6asm-dai.c
+@@ -321,19 +321,34 @@
+ {
+ 	struct snd_pcm_runtime *runtime = substream->runtime;
+ 	struct q6asm_dai_rtd *prtd = runtime->private_data;
+-	int i, ret = 0, avail_periods;
++	snd_pcm_uframes_t appl, pending;
++	int ret = 0;
+ 
+ 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK && prtd->state == Q6ASM_STREAM_RUNNING) {
+-		avail_periods = (runtime->control->appl_ptr - prtd->queue_ptr)/runtime->period_size;
+-		for (i = 0; i < avail_periods; i++) {
++		appl = READ_ONCE(runtime->control->appl_ptr);
++		if (appl >= runtime->boundary)
++			return -EINVAL;
++
++		/* ALSA wraps appl_ptr at boundary, independently of the DMA ring. */
++		pending = appl - prtd->queue_ptr;
++		if (appl < prtd->queue_ptr)
++			pending += runtime->boundary;
++		if (pending > runtime->buffer_size)
++			return -EPIPE;
++
++		while (pending >= runtime->period_size) {
+ 			ret = q6asm_write_async(prtd->audio_client, prtd->stream_id,
+ 					   prtd->pcm_count, 0, 0, 0);
+ 
+ 			if (ret < 0) {
+ 				dev_err(component->dev, "Error queuing playback buffer %d\n", ret);
+-				return ret;
++				/* DSP slot may have advanced. Force prepare before retry. */
++				return -EPIPE;
+ 			}
++			pending -= runtime->period_size;
+ 			prtd->queue_ptr += runtime->period_size;
++			if (prtd->queue_ptr >= runtime->boundary)
++				prtd->queue_ptr -= runtime->boundary;
+ 		}
+ 	}
+ 

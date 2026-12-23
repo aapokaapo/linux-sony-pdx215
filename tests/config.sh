@@ -12,6 +12,7 @@ sed -e '/^CONFIG_RUSTC_HAS_/d' -e '/^CONFIG_RUSTC_CLANG_LLVM_COMPATIBLE=/d' \
 scripts/check-config.sh "$src" "$cfg" >/dev/null
 for key in MODULE_SIG_FORCE MODULE_SIG_KEY_TYPE_RSA DRM_MSM USB_DWC3_QCOM \
            BT_HCIUART_QCA NFC_NXP_NCI_I2C DRM_MSM_DP TYPEC_MUX_GPIO_SBU \
+           SOUNDWIRE_QCOM GPIO_SHARED_PROXY SC_LPASS_CORECC_7280 SND_SOC_WCD938X_SDW SND_SOC_LPASS_TX_MACRO \
            SND_SOC_CS35L41_I2C LEDS_QCOM_FLASH TOUCHSCREEN_S6SY761 SM_CAMCC_8350; do
     grep -qx "CONFIG_$key=y" configs/pdx215.config
     sed -e "s/^CONFIG_$key=y/# CONFIG_$key is not set/" configs/pdx215.config >"$cfg"

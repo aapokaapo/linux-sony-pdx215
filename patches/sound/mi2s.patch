@@ -1,0 +1,269 @@
+diff --git a/sound/soc/qcom/sm8250.c b/sound/soc/qcom/sm8250.c
+--- a/sound/soc/qcom/sm8250.c
++++ b/sound/soc/qcom/sm8250.c
+@@ -3,7 +3,10 @@
+ 
+ #include <dt-bindings/sound/qcom,q6afe.h>
+ #include <linux/module.h>
++#include <linux/of.h>
++#include <linux/pinctrl/consumer.h>
+ #include <linux/platform_device.h>
++#include <sound/cs35l41.h>
+ #include <sound/soc.h>
+ #include <sound/soc-dapm.h>
+ #include <sound/pcm.h>
+@@ -24,12 +27,57 @@
+ 	bool usb_offload_jack_setup;
+ 	struct snd_soc_jack dp_jack;
+ 	bool jack_setup;
++	struct pinctrl *speaker_pins;
++	struct pinctrl_state *speaker_idle;
++	struct pinctrl_state *speaker_active;
++	bool pdx215_bclk_requested;
+ };
+ 
++static bool sm8250_is_pdx215_speaker(struct snd_soc_pcm_runtime *rtd)
++{
++	return snd_soc_rtd_to_cpu(rtd, 0)->id == SENARY_MI2S_RX &&
++	       of_machine_is_compatible("sony,pdx215-generic");
++}
++
++/* Receive the two SD0 slots without a path to either output stage. */
++static int pdx215_speaker_init(struct snd_soc_pcm_runtime *rtd)
++{
++	static const struct snd_soc_dapm_widget sink = SND_SOC_DAPM_SINK("Speaker RX");
++	static const struct snd_soc_dapm_route routes[] = {
++		{ "Speaker RX", NULL, "L ASPRX1" },
++		{ "Speaker RX", NULL, "R ASPRX1" },
++	};
++	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
++	struct snd_soc_dapm_context *dapm = snd_soc_card_to_dapm(rtd->card);
++	struct device *dev = rtd->card->dev;
++	int ret;
++
++	data->speaker_pins = devm_pinctrl_get(dev);
++	if (IS_ERR(data->speaker_pins))
++		return PTR_ERR(data->speaker_pins);
++
++	data->speaker_idle = pinctrl_lookup_state(data->speaker_pins, PINCTRL_STATE_DEFAULT);
++	if (IS_ERR(data->speaker_idle))
++		return PTR_ERR(data->speaker_idle);
++
++	data->speaker_active = pinctrl_lookup_state(data->speaker_pins, "speaker");
++	if (IS_ERR(data->speaker_active))
++		return PTR_ERR(data->speaker_active);
++
++	ret = snd_soc_dapm_new_controls(dapm, &sink, 1);
++	if (ret)
++		return ret;
++
++	return snd_soc_dapm_add_routes(dapm, routes, ARRAY_SIZE(routes));
++}
++
+ static int sm8250_snd_init(struct snd_soc_pcm_runtime *rtd)
+ {
+ 	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
+ 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
++
++	if (sm8250_is_pdx215_speaker(rtd))
++		return pdx215_speaker_init(rtd);
+ 
+ 	switch (cpu_dai->id) {
+ 	case DISPLAY_PORT_RX:
+@@ -85,6 +133,108 @@
+ 	}
+ }
+ 
++static void pdx215_release_bclk(struct snd_pcm_substream *substream)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
++	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
++	int ret;
++
++	if (!data->pdx215_bclk_requested)
++		return;
++
++	ret = snd_soc_dai_set_sysclk(cpu_dai, sm8250_mi2s_bclk_id(cpu_dai->id),
++				     0, substream->stream);
++	if (ret)
++		dev_err(cpu_dai->dev, "Failed to release speaker BCLK: %d\n", ret);
++	else
++		data->pdx215_bclk_requested = false;
++}
++
++static void pdx215_stop_bus(struct snd_pcm_substream *substream)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
++	int ret;
++
++	pdx215_release_bclk(substream);
++	ret = pinctrl_select_state(data->speaker_pins, data->speaker_idle);
++	if (ret)
++		dev_err(rtd->card->dev, "Failed to idle speaker pins: %d\n", ret);
++}
++
++static int pdx215_speaker_startup(struct snd_soc_pcm_runtime *rtd)
++{
++	struct snd_soc_dai *codec_dai;
++	const unsigned int fmt = SND_SOC_DAIFMT_BC_FC | SND_SOC_DAIFMT_NB_NF |
++				 SND_SOC_DAIFMT_I2S;
++	bool left = false, right = false;
++	int i, ret;
++
++	/* Match the tuning prefixes even if the DT lists the codecs in reverse. */
++	for_each_rtd_codec_dais(rtd, i, codec_dai) {
++		const char *side = codec_dai->component->name_prefix;
++
++		if (!of_device_is_compatible(codec_dai->dev->of_node, "cirrus,cs35l41") ||
++		    !side || of_property_match_string(codec_dai->dev->of_node,
++						      "cirrus,subsystem-id", "sony-pdx215") != 0)
++			return -EINVAL;
++
++		if (!strcmp(side, "L") && !left)
++			left = true;
++		else if (!strcmp(side, "R") && !right)
++			right = true;
++		else
++			return -EINVAL;
++	}
++	if (!left || !right)
++		return -EINVAL;
++
++	ret = snd_soc_dai_set_fmt(snd_soc_rtd_to_cpu(rtd, 0), SND_SOC_DAIFMT_BP_FP);
++	if (ret)
++		return ret;
++
++	for_each_rtd_codec_dais(rtd, i, codec_dai) {
++		ret = snd_soc_dai_set_fmt(codec_dai, fmt);
++		if (ret)
++			return ret;
++
++		ret = snd_soc_dai_set_bclk_ratio(codec_dai, 64);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
++static int pdx215_speaker_hw_params(struct snd_soc_pcm_runtime *rtd, int bclk)
++{
++	struct snd_soc_dai *codec_dai;
++	int i, ret;
++
++	for_each_rtd_codec_dais(rtd, i, codec_dai) {
++		struct snd_soc_component *component = codec_dai->component;
++		unsigned int right = component->name_prefix[0] == 'R';
++		const unsigned int rx[] = { right, !right };
++
++		ret = snd_soc_dai_set_sysclk(codec_dai, CS35L41_CLKID_SCLK,
++					     bclk, SND_SOC_CLOCK_IN);
++		if (ret)
++			return ret;
++
++		ret = snd_soc_component_set_sysclk(component, CS35L41_CLKID_SCLK, 0,
++						   bclk, SND_SOC_CLOCK_IN);
++		if (ret)
++			return ret;
++
++		ret = snd_soc_dai_set_channel_map(codec_dai, 0, NULL, ARRAY_SIZE(rx), rx);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
+ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
+ 				     struct snd_pcm_hw_params *params)
+ {
+@@ -98,6 +248,13 @@
+ 
+ 	rate->min = rate->max = 48000;
+ 	channels->min = channels->max = 2;
++	/* Sony uses 24 significant bits in two 32-bit I2S slots. */
++	if (sm8250_is_pdx215_speaker(rtd)) {
++		snd_mask_none(fmt);
++		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S24_LE);
++		return 0;
++	}
++
+ 	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
+ 
+ 	/*
+@@ -122,6 +279,9 @@
+ 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+ 	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
+ 
++	if (sm8250_is_pdx215_speaker(rtd))
++		return pdx215_speaker_startup(rtd);
++
+ 	if (sm8250_mi2s_bclk_id(cpu_dai->id) >= 0) {
+ 		codec_dai_fmt |= SND_SOC_DAIFMT_NB_NF | SND_SOC_DAIFMT_I2S;
+ 		snd_soc_dai_set_fmt(cpu_dai, fmt);
+@@ -147,7 +307,44 @@
+ 				 params_physical_width(params),
+ 				 params_channels(params), 1);
+ 
++	if (sm8250_is_pdx215_speaker(rtd)) {
++		struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
++		int ret;
++
++		if (params_rate(params) != 48000 || params_channels(params) != 2 ||
++		    params_format(params) != SNDRV_PCM_FORMAT_S24_LE || bclk != 3072000)
++			return -EINVAL;
++
++		ret = pinctrl_select_state(data->speaker_pins, data->speaker_active);
++		if (ret) {
++			pdx215_stop_bus(substream);
++			return ret;
++		}
++
++		/* Sagami supplies BCLK before selecting SCLK on either codec. */
++		data->pdx215_bclk_requested = true;
++		ret = snd_soc_dai_set_sysclk(cpu_dai, clk_id, bclk, substream->stream);
++		if (!ret)
++			ret = pdx215_speaker_hw_params(rtd, bclk);
++		/* A timed-out request may have reached Q6. Retry cleanup at close. */
++		if (ret)
++			pdx215_stop_bus(substream);
++
++		return ret;
++	}
++
+ 	return snd_soc_dai_set_sysclk(cpu_dai, clk_id, bclk, substream->stream);
++}
++
++static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
++{
++	if (!sm8250_is_pdx215_speaker(snd_soc_substream_to_rtd(substream))) {
++		qcom_snd_sdw_shutdown(substream);
++		return;
++	}
++
++	/* ASoC stops the CPU DAI and its AFE port before link shutdown. */
++	pdx215_stop_bus(substream);
+ }
+ 
+ static int sm8250_snd_prepare(struct snd_pcm_substream *substream)
+@@ -171,7 +368,7 @@
+ static const struct snd_soc_ops sm8250_be_ops = {
+ 	.startup = sm8250_snd_startup,
+ 	.hw_params = sm8250_snd_hw_params,
+-	.shutdown = qcom_snd_sdw_shutdown,
++	.shutdown = sm8250_snd_shutdown,
+ 	.hw_free = sm8250_snd_hw_free,
+ 	.prepare = sm8250_snd_prepare,
+ };
+@@ -187,6 +384,9 @@
+ 			link->exit = sm8250_snd_exit;
+ 			link->be_hw_params_fixup = sm8250_be_hw_params_fixup;
+ 			link->ops = &sm8250_be_ops;
++		} else if (link->dynamic && of_machine_is_compatible("sony,pdx215-generic")) {
++			/* Finish speaker protection before Q6ASM consumes the first period. */
++			link->trigger[SNDRV_PCM_STREAM_PLAYBACK] = SND_SOC_DPCM_TRIGGER_POST;
+ 		}
+ 	}
+ }

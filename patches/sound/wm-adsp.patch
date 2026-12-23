@@ -1,0 +1,125 @@
+diff --git a/sound/soc/codecs/wm_adsp.c b/sound/soc/codecs/wm_adsp.c
+--- a/sound/soc/codecs/wm_adsp.c
++++ b/sound/soc/codecs/wm_adsp.c
+@@ -355,6 +355,9 @@
+ 	if (ucontrol->value.enumerated.item[0] == dsp[e->shift_l].fw)
+ 		return 0;
+ 
++	if (dsp[e->shift_l].fixed_firmware)
++		return -EPERM;
++
+ 	if (ucontrol->value.enumerated.item[0] >= WM_ADSP_NUM_FW)
+ 		return -EINVAL;
+ 
+@@ -509,7 +512,7 @@
+ 	return 0;
+ }
+ 
+-static unsigned int wmfw_convert_flags(unsigned int in, unsigned int len)
++static unsigned int wmfw_convert_flags(unsigned int in, unsigned int len, bool fixed)
+ {
+ 	unsigned int out, rd, wr, vol;
+ 
+@@ -537,6 +540,10 @@
+ 		out |= rd | wr | vol;
+ 	}
+ 
++	/* The fixed speaker program owns the protection settings and fault log. */
++	if (fixed)
++		out &= ~wr;
++
+ 	return out;
+ }
+ 
+@@ -560,7 +567,7 @@
+ 	kcontrol->iface = SNDRV_CTL_ELEM_IFACE_MIXER;
+ 	kcontrol->tlv.c = snd_soc_bytes_tlv_callback;
+ 	kcontrol->private_value = (unsigned long)&ctl->bytes_ext;
+-	kcontrol->access = wmfw_convert_flags(cs_ctl->flags, cs_ctl->len);
++	kcontrol->access = wmfw_convert_flags(cs_ctl->flags, cs_ctl->len, dsp->fixed_firmware);
+ 
+ 	switch (cs_ctl->type) {
+ 	case WMFW_CTL_TYPE_ACKED:
+@@ -814,12 +821,21 @@
+ 	if (dsp->fwf_suffix)
+ 		suffix = dsp->fwf_suffix;
+ 
++	if (dsp->fixed_firmware && (!system_name || !*system_name || !suffix || !*suffix))
++		return -EINVAL;
++
+ 	if (system_name) {
+ 		ret = wm_adsp_request_firmware_file(dsp, &fw->wmfw,
+ 						    cirrus_dir, system_name,
+ 						    suffix, "wmfw");
+ 		if (ret < 0)
+ 			goto err;
++
++		/* Never substitute a generic program for a channel-specific one. */
++		if (dsp->fixed_firmware && !fw->wmfw.firmware) {
++			ret = -ENOENT;
++			goto err;
++		}
+ 
+ 		if (suffix) {
+ 			if (fw->wmfw.firmware) {
+@@ -991,6 +1007,7 @@
+ 		(struct soc_mixer_control *)kcontrol->private_value;
+ 	struct wm_adsp *dsp = &dsps[mc->shift - 1];
+ 	char preload[32];
++	int ret = 1;
+ 
+ 	if (dsp->preloaded == ucontrol->value.integer.value[0])
+ 		return 0;
+@@ -1006,14 +1023,22 @@
+ 
+ 	flush_work(&dsp->boot_work);
+ 
+-	dsp->preloaded = ucontrol->value.integer.value[0];
+-
+-	if (dsp->toggle_preload) {
++	/* The DAPM sync does not report a failed asynchronous boot. */
++	if (dsp->fixed_firmware && ucontrol->value.integer.value[0]) {
++		guard(mutex)(&dsp->cs_dsp.pwr_lock);
++
++		if (!dsp->cs_dsp.booted)
++			ret = -EIO;
++	}
++
++	dsp->preloaded = ret > 0 && ucontrol->value.integer.value[0];
++
++	if (dsp->toggle_preload || ret < 0) {
+ 		snd_soc_dapm_disable_pin(dapm, preload);
+ 		snd_soc_dapm_sync(dapm);
+ 	}
+ 
+-	return 1;
++	return ret;
+ }
+ EXPORT_SYMBOL_GPL(wm_adsp2_preloader_put);
+ 
+@@ -1056,8 +1081,11 @@
+ 	struct wm_adsp *dsp = container_of(work,
+ 					   struct wm_adsp,
+ 					   boot_work);
+-
+-	wm_adsp_power_up(dsp, true);
++	int ret;
++
++	ret = wm_adsp_power_up(dsp, true);
++	if (ret)
++		adsp_err(dsp, "Firmware preload failed: %d\n", ret);
+ }
+ 
+ int wm_adsp_early_event(struct snd_soc_dapm_widget *w,
+diff --git a/sound/soc/codecs/wm_adsp.h b/sound/soc/codecs/wm_adsp.h
+--- a/sound/soc/codecs/wm_adsp.h
++++ b/sound/soc/codecs/wm_adsp.h
+@@ -37,6 +37,8 @@
+ 	int fw;
+ 	bool wmfw_optional;
+ 	bool bin_mandatory;
++	/* Lock the selected program and require the exact system and channel name. */
++	bool fixed_firmware;
+ 
+ 	struct work_struct boot_work;
+ 	int (*control_add)(struct wm_adsp *dsp, struct cs_dsp_coeff_ctl *cs_ctl);

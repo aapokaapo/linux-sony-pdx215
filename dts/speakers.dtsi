@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* The senary bus carries playback on SD0 only. Leave SD1 unclaimed. */
+&q6afedai {
+	dai@93 {
+		reg = <SENARY_MI2S_RX>;
+		qcom,sd-lines = <0>;
+	};
+};
+
+&{/sound} {
+	pinctrl-names = "default", "speaker";
+	pinctrl-0 = <&speaker_idle>;
+	pinctrl-1 = <&speaker_active>;
+
+	speaker-playback-dai-link {
+		link-name = "Senary MI2S Playback";
+		cpu {
+			sound-dai = <&q6afedai SENARY_MI2S_RX>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+		codec {
+			sound-dai = <&cs35l41_l 0>, <&cs35l41_r 0>;
+		};
+	};
+};
+
+&lpass_tlmm {
+	speaker_idle: speaker-idle-state {
+		clk-pins {
+			pins = "gpio10";
+			function = "i2s2_clk";
+			drive-strength = <2>;
+			bias-pull-down;
+			input-enable;
+		};
+
+		ws-pins {
+			pins = "gpio11";
+			function = "i2s2_ws";
+			drive-strength = <2>;
+			bias-pull-down;
+			input-enable;
+		};
+
+		data-pins {
+			pins = "gpio12";
+			function = "i2s2_data";
+			drive-strength = <2>;
+			bias-pull-down;
+			input-enable;
+		};
+	};
+
+	speaker_active: speaker-active-state {
+		clk-pins {
+			pins = "gpio10";
+			function = "i2s2_clk";
+			drive-strength = <2>;
+			bias-disable;
+			output-high;
+		};
+
+		ws-pins {
+			pins = "gpio11";
+			function = "i2s2_ws";
+			drive-strength = <2>;
+			bias-disable;
+			output-high;
+		};
+
+		data-pins {
+			pins = "gpio12";
+			function = "i2s2_data";
+			drive-strength = <2>;
+			bias-disable;
+			output-high;
+		};
+	};
+};

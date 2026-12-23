@@ -1,4 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include <dt-bindings/clock/qcom,lpassaudiocc-sc7280.h>
+
+/* Use the Sagami amplifier nodes. The tuning differs between channels. */
+&cs35l41_l {
+	sound-name-prefix = "L";
+	cirrus,subsystem-id = "sony-pdx215";
+};
+
+&cs35l41_r {
+	sound-name-prefix = "R";
+	cirrus,subsystem-id = "sony-pdx215";
+};
+
 /* PDX215 internal microphones and analog headset. VA supplies the TX frame clock. */
 / {
 	/* Sony powers the digital capsules from WCD938x bias outputs. */
@@ -15,6 +28,9 @@
 		qcom,micbias2-microvolt = <1800000>;
 		qcom,micbias3-microvolt = <1800000>;
 		qcom,micbias4-microvolt = <1800000>;
+		/* Sagami uses 137 mV for the second headset button threshold. */
+		qcom,mbhc-buttons-vthreshold-microvolt =
+			<75000 137000 237000 500000 500000 500000 500000 500000>;
 		qcom,rx-device = <&wcd_rx>;
 		qcom,tx-device = <&wcd_tx>;
 		#sound-dai-cells = <1>;
@@ -31,12 +47,20 @@
 				"IN1_HPHL", "HPHL_OUT",
 				"IN2_HPHR", "HPHR_OUT",
 				"AMIC2", "MIC BIAS2",
-				"TX SWR_ADC1", "ADC2_OUTPUT";
+				"TX SWR_INPUT1", "ADC2_OUTPUT";
 
 		mm1-dai-link {
 			link-name = "MultiMedia1";
 			cpu {
 				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		/* Q6ASM needs distinct sessions for simultaneous playback and capture. */
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
 			};
 		};
 
@@ -95,6 +119,8 @@
 	};
 };
 
+#include "speakers.dtsi"
+
 &{/soc@0} {
 	rxmacro: codec@3200000 {
 		compatible = "qcom,sm8350-lpass-rx-macro", "qcom,sm8250-lpass-rx-macro";
@@ -116,6 +142,8 @@
 		interrupts = <GIC_SPI 155 IRQ_TYPE_LEVEL_HIGH>;
 		clocks = <&rxmacro>;
 		clock-names = "iface";
+		resets = <&lpass_audiocc LPASS_AUDIO_SWR_RX_CGCR>;
+		reset-names = "swr_audio_cgcr";
 		label = "RX";
 		qcom,din-ports = <0>;
 		qcom,dout-ports = <6>;
@@ -168,6 +196,8 @@
 
 		clocks = <&txmacro>;
 		clock-names = "iface";
+		resets = <&lpass_audiocc LPASS_AUDIO_SWR_TX_CGCR>;
+		reset-names = "swr_audio_cgcr";
 		label = "TX";
 
 		pinctrl-0 = <&tx_swr_active>;
@@ -194,6 +224,13 @@
 			reg = <0 3>;
 			qcom,tx-port-mapping = <1 1 2 3>;
 		};
+	};
+
+	lpass_audiocc: clock-controller@32a9000 {
+		compatible = "qcom,sm8350-lpassaudiocc";
+		reg = <0 0x032a9000 0 0x1000>;
+		#clock-cells = <1>;
+		#reset-cells = <1>;
 	};
 
 	vamacro: codec@3370000 {

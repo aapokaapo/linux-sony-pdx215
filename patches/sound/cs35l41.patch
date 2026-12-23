@@ -1,0 +1,1947 @@
+diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
+--- a/sound/soc/codecs/cs35l41.c
++++ b/sound/soc/codecs/cs35l41.c
+@@ -11,11 +11,14 @@
+ #include <linux/delay.h>
+ #include <linux/err.h>
+ #include <linux/init.h>
++#include <linux/iopoll.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/moduleparam.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/property.h>
++#include <linux/slab.h>
++#include <linux/workqueue.h>
+ #include <sound/initval.h>
+ #include <sound/pcm.h>
+ #include <sound/pcm_params.h>
+@@ -258,8 +261,71 @@
+ 				  cs35l41_pcm_source_texts,
+ 				  cs35l41_pcm_source_values);
+ 
++enum cs35l41_dsp_owner {
++	CS35L41_DSP_IDLE,
++	CS35L41_DSP_CONTROL,
++	CS35L41_DSP_PLAYBACK,
++};
++
++/*
++ * Claim the same owner as hw_params before changing the signal path.
++ * A read of pdx_powered alone races startup and misses paused streams.
++ * Never wait for the PCM while holding an ALSA control lock.
++ */
++static int cs35l41_control_put(struct snd_soc_component *component,
++			       struct snd_kcontrol *kcontrol,
++			       struct snd_ctl_elem_value *value, snd_kcontrol_put_t *put)
++{
++	struct cs35l41_private *amp = snd_soc_component_get_drvdata(component);
++	int ret;
++
++	if (!amp->dsp.fixed_firmware)
++		return put(kcontrol, value);
++	if (READ_ONCE(amp->pdx_blocked))
++		return -EIO;
++	if (atomic_cmpxchg(&amp->dsp_owner, CS35L41_DSP_IDLE, CS35L41_DSP_CONTROL))
++		return -EBUSY;
++
++	ret = put(kcontrol, value);
++	atomic_set_release(&amp->dsp_owner, CS35L41_DSP_IDLE);
++	return ret;
++}
++
++static int cs35l41_preload_put(struct snd_kcontrol *kcontrol,
++			       struct snd_ctl_elem_value *value)
++{
++	return cs35l41_control_put(snd_kcontrol_chip(kcontrol), kcontrol, value,
++				    wm_adsp2_preloader_put);
++}
++
++static int cs35l41_volume_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
++{
++	return cs35l41_control_put(snd_kcontrol_chip(kcontrol), kcontrol, value,
++				    snd_soc_put_volsw_sx);
++}
++
++static int cs35l41_mixer_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
++{
++	return cs35l41_control_put(snd_kcontrol_chip(kcontrol), kcontrol, value,
++				    snd_soc_put_volsw);
++}
++
++static int cs35l41_ramp_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
++{
++	return cs35l41_control_put(snd_kcontrol_chip(kcontrol), kcontrol, value,
++				    snd_soc_put_enum_double);
++}
++
++static int cs35l41_route_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
++{
++	struct snd_soc_component *component = snd_soc_dapm_kcontrol_to_component(kcontrol);
++
++	return cs35l41_control_put(component, kcontrol, value, snd_soc_dapm_put_enum_double);
++}
++
+ static const struct snd_kcontrol_new pcm_source_mux =
+-	SOC_DAPM_ENUM("PCM Source", cs35l41_pcm_source_enum);
++	SOC_DAPM_ENUM_EXT("PCM Source", cs35l41_pcm_source_enum,
++			  snd_soc_dapm_get_enum_double, cs35l41_route_put);
+ 
+ static const char * const cs35l41_tx_input_texts[] = {
+ 	"Zero", "ASPRX1", "ASPRX2", "VMON", "IMON",
+@@ -315,7 +381,8 @@
+ 				  cs35l41_tx_input_values);
+ 
+ static const struct snd_kcontrol_new dsp_rx1_mux =
+-	SOC_DAPM_ENUM("DSPRX1 SRC", cs35l41_dsprx1_enum);
++	SOC_DAPM_ENUM_EXT("DSPRX1 SRC", cs35l41_dsprx1_enum,
++			  snd_soc_dapm_get_enum_double, cs35l41_route_put);
+ 
+ static SOC_VALUE_ENUM_SINGLE_DECL(cs35l41_dsprx2_enum,
+ 				  CS35L41_DSP1_RX2_SRC,
+@@ -324,14 +391,24 @@
+ 				  cs35l41_tx_input_values);
+ 
+ static const struct snd_kcontrol_new dsp_rx2_mux =
+-	SOC_DAPM_ENUM("DSPRX2 SRC", cs35l41_dsprx2_enum);
++	SOC_DAPM_ENUM_EXT("DSPRX2 SRC", cs35l41_dsprx2_enum,
++			  snd_soc_dapm_get_enum_double, cs35l41_route_put);
+ 
+ static const struct snd_kcontrol_new cs35l41_aud_controls[] = {
+-	SOC_SINGLE_SX_TLV("Digital PCM Volume", CS35L41_AMP_DIG_VOL_CTRL,
+-			  3, 0x4CF, 0x391, dig_vol_tlv),
+-	SOC_SINGLE_TLV("Analog PCM Volume", CS35L41_AMP_GAIN_CTRL, 5, 0x14, 0,
+-		       amp_gain_tlv),
+-	SOC_ENUM("PCM Soft Ramp", pcm_sft_ramp),
++	{
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.name = "Digital PCM Volume",
++		.access = SNDRV_CTL_ELEM_ACCESS_TLV_READ | SNDRV_CTL_ELEM_ACCESS_READWRITE,
++		.tlv.p = dig_vol_tlv,
++		.info = snd_soc_info_volsw_sx,
++		.get = snd_soc_get_volsw_sx,
++		.put = cs35l41_volume_put,
++		.private_value = SOC_SINGLE_VALUE(CS35L41_AMP_DIG_VOL_CTRL, 3,
++						  0x4CF, 0x391, 0, 0),
++	},
++	SOC_SINGLE_EXT_TLV("Analog PCM Volume", CS35L41_AMP_GAIN_CTRL, 5, 0x14, 0,
++			   snd_soc_get_volsw, cs35l41_mixer_put, amp_gain_tlv),
++	SOC_ENUM_EXT("PCM Soft Ramp", pcm_sft_ramp, snd_soc_get_enum_double, cs35l41_ramp_put),
+ 	SOC_SINGLE("HW Noise Gate Enable", CS35L41_NG_CFG, 8, 63, 0),
+ 	SOC_SINGLE("HW Noise Gate Delay", CS35L41_NG_CFG, 4, 7, 0),
+ 	SOC_SINGLE("HW Noise Gate Threshold", CS35L41_NG_CFG, 0, 7, 0),
+@@ -347,13 +424,16 @@
+ 		   CS35L41_MIXER_NGATE_CH2_CFG, 16, 1, 0),
+ 	SOC_SINGLE("Aux Noise Gate CH2 Threshold",
+ 		   CS35L41_MIXER_NGATE_CH2_CFG, 0, 7, 0),
+-	SOC_SINGLE("SCLK Force Switch", CS35L41_SP_FORMAT, CS35L41_SCLK_FRC_SHIFT, 1, 0),
+-	SOC_SINGLE("LRCLK Force Switch", CS35L41_SP_FORMAT, CS35L41_LRCLK_FRC_SHIFT, 1, 0),
+-	SOC_SINGLE("Invert Class D Switch", CS35L41_AMP_DIG_VOL_CTRL,
+-		   CS35L41_AMP_INV_PCM_SHIFT, 1, 0),
+-	SOC_SINGLE("Amp Gain ZC Switch", CS35L41_AMP_GAIN_CTRL,
+-		   CS35L41_AMP_GAIN_ZC_SHIFT, 1, 0),
+-	WM_ADSP2_PRELOAD_SWITCH("DSP1", 1),
++	SOC_SINGLE_EXT("SCLK Force Switch", CS35L41_SP_FORMAT, CS35L41_SCLK_FRC_SHIFT, 1, 0,
++		       snd_soc_get_volsw, cs35l41_mixer_put),
++	SOC_SINGLE_EXT("LRCLK Force Switch", CS35L41_SP_FORMAT, CS35L41_LRCLK_FRC_SHIFT, 1, 0,
++		       snd_soc_get_volsw, cs35l41_mixer_put),
++	SOC_SINGLE_EXT("Invert Class D Switch", CS35L41_AMP_DIG_VOL_CTRL,
++		       CS35L41_AMP_INV_PCM_SHIFT, 1, 0, snd_soc_get_volsw, cs35l41_mixer_put),
++	SOC_SINGLE_EXT("Amp Gain ZC Switch", CS35L41_AMP_GAIN_CTRL,
++		       CS35L41_AMP_GAIN_ZC_SHIFT, 1, 0, snd_soc_get_volsw, cs35l41_mixer_put),
++	SOC_SINGLE_EXT("DSP1 Preload Switch", SND_SOC_NOPM, 1, 1, 0,
++		       wm_adsp2_preloader_get, cs35l41_preload_put),
+ 	WM_ADSP_FW_CONTROL("DSP1", 0),
+ };
+ 
+@@ -381,6 +461,24 @@
+ 	regmap_update_bits(cs35l41->regmap, CS35L41_PROTECT_REL_ERR_IGN, rel_err_bit, 0);
+ }
+ 
++#define CS35L41_PDX_FAULTS (CS35L41_AMP_SHORT_ERR | CS35L41_TEMP_WARN | CS35L41_TEMP_ERR | \
++			     CS35L41_BST_OVP_ERR | CS35L41_BST_DCM_UVP_ERR | \
++			     CS35L41_BST_SHORT_ERR)
++
++/* Do not release hardware safe mode behind the stereo monitor's back. */
++static bool cs35l41_pdx_latch_fault(struct cs35l41_private *amp, u32 status)
++{
++	u32 faults = status & CS35L41_PDX_FAULTS;
++
++	if (!amp->dsp.fixed_firmware || !faults)
++		return false;
++
++	WRITE_ONCE(amp->pdx_blocked, true);
++	regmap_write(amp->regmap, CS35L41_IRQ1_STATUS1, faults);
++	dev_crit_ratelimited(amp->dev, "Speaker protection latched: %#x\n", faults);
++	return true;
++}
++
+ static irqreturn_t cs35l41_irq(int irq, void *data)
+ {
+ 	struct cs35l41_private *cs35l41 = data;
+@@ -416,6 +514,11 @@
+ 	if (status[3] & CS35L41_OTP_BOOT_DONE) {
+ 		regmap_update_bits(cs35l41->regmap, CS35L41_IRQ1_MASK4,
+ 				   CS35L41_OTP_BOOT_DONE, CS35L41_OTP_BOOT_DONE);
++	}
++
++	if (cs35l41_pdx_latch_fault(cs35l41, status[0])) {
++		ret = IRQ_HANDLED;
++		goto done;
+ 	}
+ 
+ 	/*
+@@ -505,18 +608,31 @@
+ 	{ CS35L41_TEST_KEY_CTL, 0x00000033 },
+ };
+ 
++/* A failed sequence can leave the test key partially or fully unlocked. */
++static int cs35l41_relock(struct cs35l41_private *cs35l41, int err)
++{
++	int ret;
++
++	ret = cs35l41_test_key_lock(cs35l41->dev, cs35l41->regmap);
++	if (ret)
++		cs35l41_test_key_lock(cs35l41->dev, cs35l41->regmap);
++
++	return err ?: ret;
++}
++
+ static int cs35l41_main_amp_event(struct snd_soc_dapm_widget *w,
+ 				  struct snd_kcontrol *kcontrol, int event)
+ {
+ 	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
+ 	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(component);
+-	int ret = 0;
++	int ret, err;
+ 
+ 	switch (event) {
+ 	case SND_SOC_DAPM_PRE_PMU:
+-		regmap_multi_reg_write_bypassed(cs35l41->regmap,
+-						cs35l41_pup_patch,
+-						ARRAY_SIZE(cs35l41_pup_patch));
++		ret = regmap_multi_reg_write_bypassed(cs35l41->regmap, cs35l41_pup_patch,
++						      ARRAY_SIZE(cs35l41_pup_patch));
++		if (ret)
++			return cs35l41_relock(cs35l41, ret);
+ 
+ 		ret = cs35l41_global_enable(cs35l41->dev, cs35l41->regmap, cs35l41->hw_cfg.bst_type,
+ 					    1, &cs35l41->dsp.cs_dsp);
+@@ -525,9 +641,10 @@
+ 		ret = cs35l41_global_enable(cs35l41->dev, cs35l41->regmap, cs35l41->hw_cfg.bst_type,
+ 					    0, &cs35l41->dsp.cs_dsp);
+ 
+-		regmap_multi_reg_write_bypassed(cs35l41->regmap,
+-						cs35l41_pdn_patch,
+-						ARRAY_SIZE(cs35l41_pdn_patch));
++		err = regmap_multi_reg_write_bypassed(cs35l41->regmap, cs35l41_pdn_patch,
++						      ARRAY_SIZE(cs35l41_pdn_patch));
++		if (err)
++			return cs35l41_relock(cs35l41, ret ?: err);
+ 		break;
+ 	default:
+ 		dev_err(cs35l41->dev, "Invalid event = 0x%x\n", event);
+@@ -574,10 +691,6 @@
+ 	SND_SOC_DAPM_ADC("TEMPMON ADC", NULL, SND_SOC_NOPM, 0, 0),
+ 
+ 	SND_SOC_DAPM_ADC("CLASS H", NULL, CS35L41_PWR_CTRL3, 4, 0),
+-
+-	SND_SOC_DAPM_OUT_DRV_E("Main AMP", CS35L41_PWR_CTRL2, 0, 0, NULL, 0,
+-			       cs35l41_main_amp_event,
+-			       SND_SOC_DAPM_POST_PMD |	SND_SOC_DAPM_PRE_PMU),
+ 
+ 	SND_SOC_DAPM_MUX("ASP TX1 Source", SND_SOC_NOPM, 0, 0, &asp_tx1_mux),
+ 	SND_SOC_DAPM_MUX("ASP TX2 Source", SND_SOC_NOPM, 0, 0, &asp_tx2_mux),
+@@ -758,8 +871,8 @@
+ {
+ 	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(dai->component);
+ 	unsigned int rate = params_rate(params);
+-	u8 asp_wl;
+-	int i;
++	unsigned int asp_wl, slot_width;
++	int i, ret;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(cs35l41_fs_rates); i++) {
+ 		if (rate == cs35l41_fs_rates[i].rate)
+@@ -773,27 +886,51 @@
+ 
+ 	asp_wl = params_width(params);
+ 
+-	regmap_update_bits(cs35l41->regmap, CS35L41_GLOBAL_CLK_CTRL,
+-			   CS35L41_GLOBAL_FS_MASK,
+-			   cs35l41_fs_rates[i].fs_cfg << CS35L41_GLOBAL_FS_SHIFT);
++	/* ASoC stores the explicit stereo frame length in bclk_ratio. */
++	slot_width = dai->bclk_ratio ? dai->bclk_ratio / 2 : asp_wl;
++	if (slot_width < asp_wl || (dai->bclk_ratio && params_channels(params) != 2))
++		return -EINVAL;
++
++	ret = regmap_update_bits(cs35l41->regmap, CS35L41_GLOBAL_CLK_CTRL,
++				 CS35L41_GLOBAL_FS_MASK,
++				 cs35l41_fs_rates[i].fs_cfg << CS35L41_GLOBAL_FS_SHIFT);
++	if (ret)
++		return ret;
+ 
+ 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+-		regmap_update_bits(cs35l41->regmap, CS35L41_SP_FORMAT,
+-				   CS35L41_ASP_WIDTH_RX_MASK,
+-				   asp_wl << CS35L41_ASP_WIDTH_RX_SHIFT);
+-		regmap_update_bits(cs35l41->regmap, CS35L41_SP_RX_WL,
+-				   CS35L41_ASP_RX_WL_MASK,
+-				   asp_wl << CS35L41_ASP_RX_WL_SHIFT);
+-	} else {
+-		regmap_update_bits(cs35l41->regmap, CS35L41_SP_FORMAT,
+-				   CS35L41_ASP_WIDTH_TX_MASK,
+-				   asp_wl << CS35L41_ASP_WIDTH_TX_SHIFT);
+-		regmap_update_bits(cs35l41->regmap, CS35L41_SP_TX_WL,
+-				   CS35L41_ASP_TX_WL_MASK,
+-				   asp_wl << CS35L41_ASP_TX_WL_SHIFT);
+-	}
+-
+-	return 0;
++		ret = regmap_update_bits(cs35l41->regmap, CS35L41_SP_FORMAT,
++					 CS35L41_ASP_WIDTH_RX_MASK,
++					 slot_width << CS35L41_ASP_WIDTH_RX_SHIFT);
++		if (ret)
++			return ret;
++
++		return regmap_update_bits(cs35l41->regmap, CS35L41_SP_RX_WL,
++					  CS35L41_ASP_RX_WL_MASK,
++					  asp_wl << CS35L41_ASP_RX_WL_SHIFT);
++	}
++
++	ret = regmap_update_bits(cs35l41->regmap, CS35L41_SP_FORMAT,
++				 CS35L41_ASP_WIDTH_TX_MASK,
++				 slot_width << CS35L41_ASP_WIDTH_TX_SHIFT);
++	if (ret)
++		return ret;
++
++	return regmap_update_bits(cs35l41->regmap, CS35L41_SP_TX_WL,
++				  CS35L41_ASP_TX_WL_MASK,
++				  asp_wl << CS35L41_ASP_TX_WL_SHIFT);
++}
++
++static int cs35l41_set_bclk_ratio(struct snd_soc_dai *dai, unsigned int ratio)
++{
++	switch (ratio) {
++	case 0:
++	case 2 * CS35L41_ASP_WIDTH_16:
++	case 2 * CS35L41_ASP_WIDTH_24:
++	case 2 * CS35L41_ASP_WIDTH_32:
++		return 0;
++	default:
++		return -EINVAL;
++	}
+ }
+ 
+ static int cs35l41_get_clk_config(int freq)
+@@ -813,7 +950,7 @@
+ 					unsigned int freq, int dir)
+ {
+ 	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(component);
+-	int extclk_cfg, clksrc;
++	int extclk_cfg, clksrc, ret;
+ 
+ 	switch (clk_id) {
+ 	case CS35L41_CLKID_SCLK:
+@@ -838,25 +975,38 @@
+ 		return -EINVAL;
+ 	}
+ 
+-	regmap_update_bits(cs35l41->regmap, CS35L41_PLL_CLK_CTRL,
+-			   CS35L41_PLL_OPENLOOP_MASK,
+-			   1 << CS35L41_PLL_OPENLOOP_SHIFT);
+-	regmap_update_bits(cs35l41->regmap, CS35L41_PLL_CLK_CTRL,
+-			   CS35L41_REFCLK_FREQ_MASK,
+-			   extclk_cfg << CS35L41_REFCLK_FREQ_SHIFT);
+-	regmap_update_bits(cs35l41->regmap, CS35L41_PLL_CLK_CTRL,
+-			   CS35L41_PLL_CLK_EN_MASK,
+-			   0 << CS35L41_PLL_CLK_EN_SHIFT);
+-	regmap_update_bits(cs35l41->regmap, CS35L41_PLL_CLK_CTRL,
+-			   CS35L41_PLL_CLK_SEL_MASK, clksrc);
+-	regmap_update_bits(cs35l41->regmap, CS35L41_PLL_CLK_CTRL,
+-			   CS35L41_PLL_OPENLOOP_MASK,
+-			   0 << CS35L41_PLL_OPENLOOP_SHIFT);
+-	regmap_update_bits(cs35l41->regmap, CS35L41_PLL_CLK_CTRL,
+-			   CS35L41_PLL_CLK_EN_MASK,
+-			   1 << CS35L41_PLL_CLK_EN_SHIFT);
+-
+-	return 0;
++	ret = regmap_update_bits(cs35l41->regmap, CS35L41_PLL_CLK_CTRL,
++				 CS35L41_PLL_OPENLOOP_MASK,
++				 1 << CS35L41_PLL_OPENLOOP_SHIFT);
++	if (ret)
++		return ret;
++
++	ret = regmap_update_bits(cs35l41->regmap, CS35L41_PLL_CLK_CTRL,
++				 CS35L41_REFCLK_FREQ_MASK,
++				 extclk_cfg << CS35L41_REFCLK_FREQ_SHIFT);
++	if (ret)
++		return ret;
++
++	ret = regmap_update_bits(cs35l41->regmap, CS35L41_PLL_CLK_CTRL,
++				 CS35L41_PLL_CLK_EN_MASK,
++				 0 << CS35L41_PLL_CLK_EN_SHIFT);
++	if (ret)
++		return ret;
++
++	ret = regmap_update_bits(cs35l41->regmap, CS35L41_PLL_CLK_CTRL,
++				 CS35L41_PLL_CLK_SEL_MASK, clksrc);
++	if (ret)
++		return ret;
++
++	ret = regmap_update_bits(cs35l41->regmap, CS35L41_PLL_CLK_CTRL,
++				 CS35L41_PLL_OPENLOOP_MASK,
++				 0 << CS35L41_PLL_OPENLOOP_SHIFT);
++	if (ret)
++		return ret;
++
++	return regmap_update_bits(cs35l41->regmap, CS35L41_PLL_CLK_CTRL,
++				  CS35L41_PLL_CLK_EN_MASK,
++				  1 << CS35L41_PLL_CLK_EN_SHIFT);
+ }
+ 
+ static int cs35l41_dai_set_sysclk(struct snd_soc_dai *dai,
+@@ -866,7 +1016,7 @@
+ 	unsigned int fs1_val;
+ 	unsigned int fs2_val;
+ 	unsigned int val;
+-	int fsindex;
++	int fsindex, rate, ret;
+ 
+ 	fsindex = cs35l41_get_fs_mon_config_index(freq);
+ 	if (fsindex < 0) {
+@@ -875,6 +1025,18 @@
+ 	}
+ 
+ 	dev_dbg(cs35l41->dev, "Set DAI sysclk %d\n", freq);
++
++	/* Keep the ASP bit clock in step with an explicitly sized I2S frame. */
++	if (clk_id == CS35L41_CLKID_SCLK && dai->bclk_ratio) {
++		rate = cs35l41_get_clk_config(freq);
++		if (rate < 0)
++			return rate;
++
++		ret = regmap_write_bits(cs35l41->regmap, CS35L41_SP_RATE_CTRL,
++					GENMASK(5, 0), rate);
++		if (ret)
++			return ret;
++	}
+ 
+ 	if (freq <= 6144000) {
+ 		/* Use the lookup table */
+@@ -888,9 +1050,7 @@
+ 
+ 	val = fs1_val;
+ 	val |= (fs2_val << CS35L41_FS2_WINDOW_SHIFT) & CS35L41_FS2_WINDOW_MASK;
+-	regmap_write(cs35l41->regmap, CS35L41_TST_FS_MON0, val);
+-
+-	return 0;
++	return regmap_write(cs35l41->regmap, CS35L41_TST_FS_MON0, val);
+ }
+ 
+ static int cs35l41_set_pdata(struct cs35l41_private *cs35l41)
+@@ -911,8 +1071,8 @@
+ 
+ 	/* Optional */
+ 	if (hw_cfg->dout_hiz <= CS35L41_ASP_DOUT_HIZ_MASK && hw_cfg->dout_hiz >= 0)
+-		regmap_update_bits(cs35l41->regmap, CS35L41_SP_HIZ_CTRL, CS35L41_ASP_DOUT_HIZ_MASK,
+-				   hw_cfg->dout_hiz);
++		return regmap_update_bits(cs35l41->regmap, CS35L41_SP_HIZ_CTRL,
++					  CS35L41_ASP_DOUT_HIZ_MASK, hw_cfg->dout_hiz);
+ 
+ 	return 0;
+ }
+@@ -925,11 +1085,181 @@
+ 	SND_SOC_DAPM_SUPPLY("VSPK", CS35L41_GPIO1_CTRL1, CS35L41_GPIO_LVL_SHIFT, 0, NULL, 0),
+ };
+ 
++/* PDX215 protection v0.27.0, algorithm 0xcd in unpacked X memory. */
++static const struct {
++	const char *name;
++	unsigned int offset;
++} cs35l41_cal_fields[] = {
++	{ "CAL_R", 6 },
++	{ "CAL_STATUS", 8 },
++	{ "CAL_CHECKSUM", 9 },
++};
++
++static int cs35l41_cal_control_add(struct wm_adsp *dsp, struct cs_dsp_coeff_ctl *ctl)
++{
++	int i;
++
++	/* Expose one write-only record instead of three independent ALSA writes. */
++	if (ctl->alg_region.alg == 0xcd && ctl->alg_region.type == WMFW_ADSP2_XM &&
++	    ctl->subname) {
++		for (i = 0; i < ARRAY_SIZE(cs35l41_cal_fields); i++)
++			if (!strcmp(ctl->subname, cs35l41_cal_fields[i].name))
++				return 0;
++	}
++
++	return wm_adsp_control_add(ctl);
++}
++
++static int cs35l41_cal_lookup(struct cs_dsp *dsp, struct cs_dsp_coeff_ctl **fields)
++{
++	struct cs_dsp_coeff_ctl *ctl;
++	int i;
++
++	lockdep_assert_held(&dsp->pwr_lock);
++
++	if (!dsp->booted)
++		return -EAGAIN;
++	if (dsp->running || dsp->hibernating)
++		return -EBUSY;
++	if (dsp->fw_id != 0x400a4 || dsp->fw_id_version != 0x1b00)
++		return -EINVAL;
++
++	for (i = 0; i < ARRAY_SIZE(cs35l41_cal_fields); i++) {
++		const char *name = cs35l41_cal_fields[i].name;
++
++		ctl = cs_dsp_get_ctl(dsp, name, WMFW_ADSP2_XM, 0xcd);
++		if (!ctl || !ctl->enabled)
++			return -ENOENT;
++		if (ctl->subname_len != strlen(name) || strcmp(ctl->subname, name) ||
++		    ctl->alg_region.base != 0x94 || ctl->offset != cs35l41_cal_fields[i].offset ||
++		    ctl->flags || ctl->set ||
++		    ctl->type != WMFW_CTL_TYPE_BYTES || ctl->len != sizeof(__be32))
++			return -EINVAL;
++
++		fields[i] = ctl;
++	}
++
++	return 0;
++}
++
++/*
++ * These private controls have no ALSA coefficient writer. Keep them out of
++ * the deferred control cache so sync cannot overwrite the verified words.
++ * The pinned protection program uses unpacked 24-bit X memory at word 0x94.
++ */
++static int cs35l41_cal_transfer(struct cs_dsp *dsp, const __be32 *words)
++{
++	struct cs_dsp_coeff_ctl *fields[ARRAY_SIZE(cs35l41_cal_fields)];
++	unsigned int addr[ARRAY_SIZE(cs35l41_cal_fields)];
++	int i, ret;
++	u32 value;
++
++	ret = cs35l41_cal_lookup(dsp, fields);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < ARRAY_SIZE(fields); i++) {
++		addr[i] = fields[i]->alg_region.base + fields[i]->offset;
++		ret = cs_dsp_write_data_word(dsp, WMFW_ADSP2_XM, addr[i],
++					     be32_to_cpu(words[i]));
++		if (ret)
++			return ret;
++	}
++
++	/* Check the entire record after the last write, including on retries. */
++	for (i = 0; i < ARRAY_SIZE(fields); i++) {
++		ret = cs_dsp_read_data_word(dsp, WMFW_ADSP2_XM, addr[i], &value);
++		if (ret)
++			return ret;
++		if (value != be32_to_cpu(words[i]))
++			return -EIO;
++	}
++
++	return 0;
++}
++
++static bool cs35l41_cal_valid(const __be32 *words)
++{
++	u32 resistance = be32_to_cpu(words[0]);
++
++	return resistance && resistance <= U16_MAX && be32_to_cpu(words[1]) == 1 &&
++	       be32_to_cpu(words[2]) == resistance + 1;
++}
++
++static int cs35l41_cal_info(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_info *info)
++{
++	info->type = SNDRV_CTL_ELEM_TYPE_BYTES;
++	info->count = sizeof_field(struct cs35l41_private, calibration);
++	return 0;
++}
++
++static int cs35l41_cal_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *value)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct cs35l41_private *amp = snd_soc_component_get_drvdata(component);
++	struct cs_dsp *dsp = &amp->dsp.cs_dsp;
++	__be32 words[ARRAY_SIZE(cs35l41_cal_fields)];
++	int ret;
++
++	static_assert(sizeof(words) == sizeof(amp->calibration));
++	memcpy(words, value->value.bytes.data, sizeof(words));
++	if (!cs35l41_cal_valid(words))
++		return -EINVAL;
++
++	guard(mutex)(&dsp->pwr_lock);
++	ret = cs35l41_cal_transfer(dsp, words);
++	if (ret)
++		return ret;
++
++	if (!memcmp(amp->calibration, words, sizeof(words)))
++		return 0;
++
++	memcpy(amp->calibration, words, sizeof(words));
++	return 1;
++}
++
++static const struct snd_kcontrol_new cs35l41_cal_control = {
++	.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++	.name = "DSP1 Calibration",
++	.access = SNDRV_CTL_ELEM_ACCESS_WRITE | SNDRV_CTL_ELEM_ACCESS_VOLATILE,
++	.info = cs35l41_cal_info,
++	.put = cs35l41_cal_put,
++};
++
++/* cs_dsp_run() holds pwr_lock through coefficient sync and core startup. */
++static int cs35l41_cal_pre_run(struct wm_adsp *dsp)
++{
++	struct cs35l41_private *amp = container_of(dsp, struct cs35l41_private, dsp);
++
++	if (!cs35l41_cal_valid(amp->calibration))
++		return -ENODATA;
++
++	return cs35l41_cal_transfer(&dsp->cs_dsp, amp->calibration);
++}
++
++static const struct snd_soc_dapm_widget cs35l41_main_amp =
++	SND_SOC_DAPM_OUT_DRV_E("Main AMP", CS35L41_PWR_CTRL2, 0, 0, NULL, 0,
++			       cs35l41_main_amp_event,
++			       SND_SOC_DAPM_POST_PMD | SND_SOC_DAPM_PRE_PMU);
++
++/*
++ * DAPM still applies widget register bits after a failed PRE_PMU event.
++ * Keep the PDX215 output stage and global power outside that sequence.
++ */
++static const struct snd_soc_dapm_widget cs35l41_pdx215_amp =
++	SND_SOC_DAPM_OUT_DRV("Main AMP", SND_SOC_NOPM, 0, 0, NULL, 0);
++
+ static int cs35l41_component_probe(struct snd_soc_component *component)
+ {
+ 	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(component);
+ 	struct snd_soc_dapm_context *dapm = snd_soc_component_to_dapm(component);
++	const struct snd_soc_dapm_widget *amp;
+ 	int ret;
++
++	amp = cs35l41->dsp.fixed_firmware ? &cs35l41_pdx215_amp : &cs35l41_main_amp;
++	ret = snd_soc_dapm_new_controls(dapm, amp, 1);
++	if (ret)
++		return ret;
+ 
+ 	if (cs35l41->hw_cfg.bst_type == CS35L41_EXT_BOOST) {
+ 		ret = snd_soc_dapm_new_controls(dapm, cs35l41_ext_bst_widget,
+@@ -943,14 +1273,33 @@
+ 			return ret;
+ 	}
+ 
++	if (cs35l41->dsp.fixed_firmware) {
++		/* A failed DSP event alone cannot stop a later DAPM power event. */
++		ret = snd_soc_dapm_disable_pin(dapm, "SPK");
++		if (ret)
++			return ret;
++
++		ret = snd_soc_add_component_controls(component, &cs35l41_cal_control, 1);
++		if (ret)
++			return ret;
++	}
++
+ 	return wm_adsp2_component_probe(&cs35l41->dsp, component);
+ }
+ 
++static void cs35l41_pdx_detach(struct cs35l41_private *amp);
++
+ static void cs35l41_component_remove(struct snd_soc_component *component)
+ {
+ 	struct cs35l41_private *cs35l41 = snd_soc_component_get_drvdata(component);
+ 
++	cs35l41_pdx_detach(cs35l41);
++	cancel_work_sync(&cs35l41->dsp.boot_work);
+ 	wm_adsp2_component_remove(&cs35l41->dsp, component);
++	if (cs35l41->dsp.fixed_firmware) {
++		guard(mutex)(&cs35l41->dsp.cs_dsp.pwr_lock);
++		memzero_explicit(cs35l41->calibration, sizeof(cs35l41->calibration));
++	}
+ }
+ 
+ static const u64 cs35l41_selectable_formats =
+@@ -961,9 +1310,766 @@
+ 	SND_SOC_POSSIBLE_DAIFMT_IB_NF	|
+ 	SND_SOC_POSSIBLE_DAIFMT_IB_IF;
+ 
++static int cs35l41_halo_state(struct cs_dsp *dsp, u32 *state)
++{
++	struct cs_dsp_coeff_ctl *ctl;
++
++	guard(mutex)(&dsp->pwr_lock);
++	ctl = cs_dsp_get_ctl(dsp, "HALO_STATE", WMFW_ADSP2_XM, 0x400a4);
++	if (!dsp->running || dsp->hibernating || !ctl || !ctl->enabled ||
++	    ctl->offset || ctl->len != sizeof(*state) ||
++	    !ctl->subname || strcmp(ctl->subname, "HALO_STATE"))
++		return -EINVAL;
++
++	return cs_dsp_read_data_word(dsp, WMFW_ADSP2_XM, ctl->alg_region.base, state);
++}
++
++/* Check core startup only. The PLL and protection loop still need global power. */
++static int cs35l41_check_playback(struct cs35l41_private *amp)
++{
++	unsigned int val;
++	int err, ret;
++	u32 state;
++
++	ret = read_poll_timeout(cs35l41_halo_state, err, err || state == 2,
++				1000, 15000, false, &amp->dsp.cs_dsp, &state);
++	if (err || ret)
++		return err ?: ret;
++
++	ret = regmap_read(amp->regmap, CS35L41_DSP_MBOX_2, &val);
++	if (ret)
++		return ret;
++	if (val != CSPL_MBOX_STS_RUNNING && val != CSPL_MBOX_STS_PAUSED)
++		return -EIO;
++
++	ret = regmap_read_bypassed(amp->regmap, CS35L41_PWR_CTRL1, &val);
++	if (ret || val)
++		return ret ?: -EBUSY;
++	ret = regmap_read_bypassed(amp->regmap, CS35L41_PWR_CTRL2, &val);
++	if (ret || (val & CS35L41_AMP_EN_MASK))
++		return ret ?: -EBUSY;
++
++	return amp->dsp.fatal_error ? -EIO : 0;
++}
++
++/*
++ * Use hw_params so ASoC rolls back the first codec if its peer fails.
++ * The ASP receiver remains the only DAPM sink on this playback path.
++ */
++static int cs35l41_hw_params(struct snd_pcm_substream *substream,
++			     struct snd_pcm_hw_params *params, struct snd_soc_dai *dai)
++{
++	struct cs35l41_private *amp = snd_soc_component_get_drvdata(dai->component);
++	struct wm_adsp *dsp = &amp->dsp;
++	int ret;
++
++	if (!dsp->fixed_firmware || substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
++		return cs35l41_pcm_hw_params(substream, params, dai);
++
++	if (READ_ONCE(amp->pdx_blocked))
++		return -EIO;
++	if (atomic_cmpxchg(&amp->dsp_owner, CS35L41_DSP_IDLE, CS35L41_DSP_PLAYBACK))
++		return -EBUSY;
++
++	ret = -EBUSY;
++	if (dsp->preloaded || dsp->cs_dsp.booted || dsp->cs_dsp.running)
++		goto release;
++
++	ret = cs35l41_pcm_hw_params(substream, params, dai);
++	if (ret)
++		goto release;
++
++	ret = wm_adsp_power_up(dsp, true);
++	if (ret)
++		goto release;
++
++	ret = wm_adsp_run(dsp);
++	if (!ret) {
++		ret = cs35l41_check_playback(amp);
++		if (!ret)
++			return 0;
++		wm_adsp_stop(dsp);
++	}
++	wm_adsp_power_down(dsp);
++release:
++	atomic_set_release(&amp->dsp_owner, CS35L41_DSP_IDLE);
++	return ret;
++}
++
++/* PDX215 protection runs with the physical output permanently disconnected. */
++#define CS35L41_PDX_FEEDBACK (CS35L41_VMON_EN_MASK | CS35L41_IMON_EN_MASK | BIT(8) | BIT(9))
++#define CS35L41_PDX_BOOST (CS35L41_BST_EN_DEFAULT << CS35L41_BST_EN_SHIFT)
++
++static int cs35l41_pdx_guard(struct cs35l41_private *amp, bool up)
++{
++	const struct {
++		u32 reg, mask, expected;
++	} checks[] = {
++		{ CS35L41_PWR_CTRL1, ~0U, up ? CS35L41_GLOBAL_EN_MASK : 0 },
++		{ CS35L41_PWR_CTRL2, ~0U, CS35L41_PDX_BOOST | (up ? CS35L41_PDX_FEEDBACK : 0) },
++		{ CS35L41_AMP_GAIN_CTRL, CS35L41_AMP_GAIN_PCM_MASK, 0 },
++		{ CS35L41_AMP_DIG_VOL_CTRL, CS35L41_AMP_PCM_VOL_MASK,
++		  CS35L41_AMP_PCM_VOL_MUTE << CS35L41_AMP_PCM_VOL_SHIFT },
++		{ CS35L41_SP_ENABLES, ~CS35L41_ASP_RX1_EN_MASK, 0 },
++		{ CS35L41_DAC_PCM1_SRC, ~0U, CS35L41_INPUT_DSP_TX1 },
++		{ CS35L41_DSP1_RX1_SRC, ~0U, CS35L41_INPUT_SRC_ASPRX1 },
++		{ CS35L41_DSP1_RX2_SRC, ~0U, CS35L41_INPUT_SRC_ASPRX1 },
++		{ CS35L41_DSP1_RX3_SRC, ~0U, CS35L41_INPUT_SRC_VMON },
++		{ CS35L41_DSP1_RX4_SRC, ~0U, CS35L41_INPUT_SRC_IMON },
++		{ CS35L41_DSP1_RX5_SRC, ~0U, CS35L41_INPUT_SRC_VPMON },
++		{ CS35L41_DSP1_RX6_SRC, ~0U, CS35L41_INPUT_SRC_CLASSH },
++		{ CS35L41_DSP1_RX7_SRC, ~0U, CS35L41_INPUT_SRC_TEMPMON },
++		{ CS35L41_DSP1_RX8_SRC, ~0U, CS35L41_INPUT_SRC_RSVD },
++		{ CS35L41_IRQ1_STATUS1, CS35L41_PDX_FAULTS | CS35L41_PUP_DONE_MASK |
++		  CS35L41_PDN_DONE_MASK, 0 },
++		{ CS35L41_IRQ1_RAW_STATUS1, CS35L41_PDX_FAULTS, 0 },
++		{ CS35L41_IRQ1_STATUS3, CS35L41_OTP_BOOT_ERR | (up ? 0 : CS35L41_PLL_LOCK), 0 },
++		{ CS35L41_IRQ1_RAW_STATUS3, CS35L41_PLL_LOCK, up ? CS35L41_PLL_LOCK : 0 },
++	};
++	int i, ret;
++	u32 val;
++
++	if (READ_ONCE(amp->pdx_blocked))
++		return -EIO;
++	if (amp->hw_cfg.bst_type != CS35L41_INT_BOOST || amp->hw_cfg.bst_ind != 1000 ||
++	    amp->hw_cfg.bst_cap != 15 || amp->hw_cfg.bst_ipk != 4000 || amp->dsp.fatal_error ||
++	    atomic_read(&amp->dsp_owner) != CS35L41_DSP_PLAYBACK)
++		return -EIO;
++	for (i = 0; i < ARRAY_SIZE(checks); i++) {
++		ret = regmap_read_bypassed(amp->regmap, checks[i].reg, &val);
++		if (ret)
++			return ret;
++		if ((val & checks[i].mask) != checks[i].expected)
++			return -EBUSY;
++	}
++	return cs35l41_pdx_check_record(amp);
++}
++
++static int cs35l41_pdx_verify(struct cs35l41_private *amp)
++{
++	struct cs_dsp *dsp = &amp->dsp.cs_dsp;
++	u32 first, val;
++	int ret, err;
++
++	ret = cs35l41_pdx_read_status(dsp, "HALO_HEARTBEAT", 0x400a4, 1, &first);
++	if (ret)
++		return ret;
++	ret = read_poll_timeout(cs35l41_pdx_read_status, err, err || val != first,
++				2000, 100000, false, dsp, "HALO_HEARTBEAT", 0x400a4, 1, &val);
++	if (err || ret)
++		return err ?: ret;
++	ret = cs35l41_pdx_read_status(dsp, "CSPL_STATE", 0xcd, 2, &val);
++	if (ret || val)
++		return ret ?: -EIO;
++	ret = cs35l41_pdx_read_status(dsp, "CSPL_ERRORNO", 0xcd, 3, &val);
++	if (ret || val)
++		return ret ?: -EIO;
++	ret = cs35l41_pdx_check_limits(amp);
++	if (ret)
++		return ret;
++	ret = cs35l41_pdx_read_status(dsp, "CAL_SET_STATUS", 0xcd, 11, &val);
++	if (ret || val != 2)
++		return ret ?: -ENODATA;
++	ret = cs35l41_pdx_read_status(dsp, "CAL_R_SELECTED", 0xcd, 10, &val);
++	if (ret || !val || val != be32_to_cpu(amp->calibration[0]))
++		return ret ?: -ENODATA;
++	ret = regmap_read(amp->regmap, CS35L41_DSP_MBOX_2, &val);
++	if (ret || val != CSPL_MBOX_STS_RUNNING)
++		return ret ?: -EIO;
++	ret = cs35l41_pdx_require_lock(amp->regmap);
++	return ret ?: cs35l41_pdx_guard(amp, true);
++}
++
++static int cs35l41_pdx_feedback(struct regmap *map, bool enable)
++{
++	u32 expected = CS35L41_PDX_BOOST | (enable ? CS35L41_PDX_FEEDBACK : 0);
++	u32 val;
++	int ret;
++
++	ret = regmap_write(map, CS35L41_PWR_CTRL2, expected);
++	if (ret)
++		return ret;
++	ret = regmap_read_bypassed(map, CS35L41_PWR_CTRL2, &val);
++	return ret ?: (val == expected ? 0 : -EIO);
++}
++
++static int cs35l41_pdx_patch(struct cs35l41_private *amp, bool up)
++{
++	int ret;
++
++	ret = regmap_multi_reg_write_bypassed(amp->regmap,
++					      up ? cs35l41_pup_patch : cs35l41_pdn_patch,
++					      up ? ARRAY_SIZE(cs35l41_pup_patch) :
++					      ARRAY_SIZE(cs35l41_pdn_patch));
++	return ret ? cs35l41_relock(amp, ret) : 0;
++}
++
++/* A timed-out write may have reached the device. Confirm shutdown on the bus. */
++static int cs35l41_pdx_off(struct cs35l41_private *amp)
++{
++	struct regmap *map = amp->regmap;
++	int ret, err, i;
++	u32 val;
++
++	ret = cs35l41_global_enable(amp->dev, map, CS35L41_INT_BOOST, 0, &amp->dsp.cs_dsp);
++	if (!ret && !regmap_read_bypassed(map, CS35L41_PWR_CTRL1, &val) && !val)
++		return 0;
++
++	for (i = 0; i < 2; i++) {
++		if (!regmap_write(map, CS35L41_PWR_CTRL1, 0) &&
++		    !regmap_read_bypassed(map, CS35L41_PWR_CTRL1, &val) && !val)
++			break;
++	}
++	if (i == 2) {
++		dev_err(amp->dev, "Global shutdown unconfirmed\n");
++		return -ENOTRECOVERABLE;
++	}
++	ret = read_poll_timeout(regmap_read_bypassed, err,
++				err || (val & CS35L41_PDN_DONE_MASK),
++				1000, 100000, false, map, CS35L41_IRQ1_STATUS1, &val);
++	if (!ret && !err)
++		regmap_write(map, CS35L41_IRQ1_STATUS1, CS35L41_PDN_DONE_MASK);
++	return -EIO;
++}
++
++static int cs35l41_pdx_stop(struct cs35l41_private *amp)
++{
++	struct regmap *map = amp->regmap;
++	int ret;
++	u32 val;
++
++	if (!amp->pdx_powered)
++		return 0;
++	ret = cs35l41_pdx_require_lock(map);
++	if (!ret)
++		ret = regmap_read(map, CS35L41_DSP_MBOX_2, &val);
++	if (!ret && val == CSPL_MBOX_STS_RUNNING)
++		ret = cs35l41_pdx_command(amp, true);
++	else if (!ret && val != CSPL_MBOX_STS_PAUSED)
++		ret = -EIO;
++	switch (cs35l41_pdx_off(amp)) {
++	case -ENOTRECOVERABLE:
++		return -EIO;
++	case 0:
++		break;
++	default:
++		ret = -EIO;
++	}
++	if (cs35l41_pdx_patch(amp, false)) {
++		cs35l41_pdx_patch(amp, false);
++		ret = -EIO;
++	}
++	if (cs35l41_pdx_feedback(map, false)) {
++		cs35l41_pdx_feedback(map, false);
++		ret = -EIO;
++	}
++	if (regmap_read_bypassed(map, CS35L41_IRQ1_STATUS3, &val) ||
++	    ((val & CS35L41_PLL_LOCK) &&
++	     regmap_write(map, CS35L41_IRQ1_STATUS3, CS35L41_PLL_LOCK)))
++		ret = -EIO;
++	amp->pdx_powered = false;
++	if (ret)
++		dev_err(amp->dev, "Protection shutdown failed: %d\n", ret);
++	return ret;
++}
++
++static int cs35l41_pdx_start(struct cs35l41_private *amp)
++{
++	struct regmap *map = amp->regmap;
++	int ret, err;
++	u32 val;
++
++	ret = cs35l41_pdx_feedback(map, true);
++	if (ret)
++		goto restore;
++	ret = cs35l41_pdx_patch(amp, true);
++	if (ret) {
++		if (cs35l41_pdx_patch(amp, false))
++			cs35l41_pdx_patch(amp, false);
++		goto restore;
++	}
++
++	amp->pdx_powered = true;
++	ret = cs35l41_global_enable(amp->dev, map, CS35L41_INT_BOOST, 1, &amp->dsp.cs_dsp);
++	if (ret)
++		return ret;
++	ret = read_poll_timeout(regmap_read_bypassed, err, err || (val & CS35L41_PLL_LOCK),
++				1000, 20000, false, map, CS35L41_IRQ1_RAW_STATUS3, &val);
++	if (err || ret)
++		return err ?: ret;
++	ret = cs35l41_pdx_guard(amp, true);
++	if (ret)
++		return ret;
++	ret = cs35l41_pdx_read_status(&amp->dsp.cs_dsp, "CSPL_ERRORNO", 0xcd, 3, &val);
++	if (ret || val)
++		return ret ?: -EIO;
++	ret = regmap_read(map, CS35L41_DSP_MBOX_2, &val);
++	if (ret)
++		return ret;
++	if (val == CSPL_MBOX_STS_PAUSED) {
++		ret = cs35l41_pdx_command(amp, false);
++		if (ret)
++			return ret;
++	} else if (val != CSPL_MBOX_STS_RUNNING) {
++		return -EIO;
++	}
++	return cs35l41_pdx_verify(amp);
++restore:
++	if (cs35l41_pdx_feedback(map, false))
++		cs35l41_pdx_feedback(map, false);
++	return ret;
++}
++
++/*
++ * The normal worker and non-atomic PCM callbacks serialize via cancel_sync.
++ * The deadline worker deliberately shares no bus, DSP, PCM or regmap locks.
++ * All work must be drained before releasing either codec.
++ */
++struct cs35l41_pdx_monitor {
++	struct delayed_work work;
++	struct delayed_work deadline;
++	struct delayed_work xrun;
++	struct snd_soc_pcm_runtime *be;
++	struct cs35l41_private *amps[2];
++	unsigned long expires;
++	bool armed;
++	bool expired;
++	bool reset_confirmed;
++	int error;
++};
++
++/* GPIO37 is shared. Both proxy consumers must withdraw their high vote. */
++static bool cs35l41_pdx_assert_reset(struct cs35l41_private **amps)
++{
++	bool low = true;
++	int i;
++
++	for (i = 0; i < 2; i++)
++		WRITE_ONCE(amps[i]->pdx_blocked, true);
++	for (i = 0; i < 2; i++) {
++		if (!amps[i]->reset_gpio || gpiod_set_value_cansleep(amps[i]->reset_gpio, 0))
++			low = false;
++	}
++	for (i = 0; i < 2; i++)
++		if (!amps[i]->reset_gpio || gpiod_get_value_cansleep(amps[i]->reset_gpio) != 0)
++			low = false;
++
++	if (!low)
++		dev_crit_ratelimited(amps[0]->dev, "Speaker reset unconfirmed\n");
++	return low;
++}
++
++/* regmap may be locked by the very transfer that stopped making progress. */
++static void cs35l41_pdx_expire(struct work_struct *work)
++{
++	struct cs35l41_pdx_monitor *monitor;
++
++	monitor = container_of(to_delayed_work(work), struct cs35l41_pdx_monitor, deadline);
++	WRITE_ONCE(monitor->expired, true);
++	monitor->reset_confirmed = cs35l41_pdx_assert_reset(monitor->amps);
++	dev_crit_ratelimited(monitor->amps[0]->dev, "Speaker supervision timed out\n");
++}
++
++/*
++ * Allow for startup of both DSPs and their heartbeat polls. This is a
++ * stalled-operation backstop for the muted path, not a thermal limit.
++ * A late poll must not silently postpone an overdue reset.
++ */
++static int cs35l41_pdx_renew(struct cs35l41_pdx_monitor *monitor)
++{
++	unsigned long delay = msecs_to_jiffies(1000);
++	unsigned long now = jiffies;
++	bool pending;
++
++	if (READ_ONCE(monitor->expired) ||
++	    (monitor->armed && time_after_eq(now, monitor->expires)))
++		return -ETIMEDOUT;
++	pending = mod_delayed_work(system_highpri_wq, &monitor->deadline, delay);
++	if (pending != monitor->armed)
++		return -ETIMEDOUT;
++	monitor->armed = true;
++	monitor->expires = now + delay;
++	return 0;
++}
++
++static int cs35l41_pdx_cutoff(struct cs35l41_pdx_monitor *monitor)
++{
++	struct cs35l41_private **amps = monitor->amps;
++	int i;
++
++	/* After an uncertain reset, retry only GPIO on the next teardown. */
++	monitor->expired = true;
++	if (!monitor->reset_confirmed)
++		monitor->reset_confirmed = cs35l41_pdx_assert_reset(amps);
++	if (!monitor->reset_confirmed)
++		return -EIO;
++
++	/* A shared reset loses OTP setup and firmware. Require a fresh probe. */
++	for (i = 0; i < 2; i++) {
++		amps[i]->pdx_powered = false;
++		regcache_cache_only(amps[i]->regmap, true);
++		regcache_mark_dirty(amps[i]->regmap);
++	}
++	dev_crit_ratelimited(amps[0]->dev, "Speaker pair held in reset\n");
++	return -EIO;
++}
++
++/* A recovered bus error or unexpected output still fails this stream. */
++static int cs35l41_pdx_quiet(struct regmap *map, u32 reg, u32 mask, u32 target)
++{
++	u32 val;
++	int i;
++
++	for (i = 0; i < 2; i++) {
++		if (regmap_read_bypassed(map, reg, &val))
++			continue;
++		if ((val & mask) == target)
++			return i ? -EIO : 0;
++		if (regmap_write(map, reg, (val & ~mask) | target))
++			continue;
++		if (!regmap_read_bypassed(map, reg, &val) && (val & mask) == target)
++			return -EIO;
++	}
++	return -ENOTRECOVERABLE;
++}
++
++static int cs35l41_pdx_quiesce(struct cs35l41_private **amps)
++{
++	int i, err, ret = 0;
++
++	/* Disable both outputs before waiting on either DSP mailbox. */
++	for (i = 0; i < 2; i++) {
++		if (!amps[i]->pdx_powered)
++			continue;
++		err = cs35l41_pdx_quiet(amps[i]->regmap, CS35L41_PWR_CTRL2,
++					CS35L41_AMP_EN_MASK, 0);
++		if (err == -ENOTRECOVERABLE)
++			return -ENOTRECOVERABLE;
++		if (err)
++			ret = err;
++	}
++	for (i = 0; i < 2; i++) {
++		if (!amps[i]->pdx_powered)
++			continue;
++		err = cs35l41_pdx_quiet(amps[i]->regmap, CS35L41_AMP_DIG_VOL_CTRL,
++					CS35L41_AMP_PCM_VOL_MASK,
++					CS35L41_AMP_PCM_VOL_MUTE << CS35L41_AMP_PCM_VOL_SHIFT);
++		if (err == -ENOTRECOVERABLE)
++			return -ENOTRECOVERABLE;
++		if (err)
++			ret = err;
++	}
++	for (i = 1; i >= 0; i--) {
++		err = cs35l41_pdx_stop(amps[i]);
++		if (amps[i]->pdx_powered)
++			return -ENOTRECOVERABLE;
++		if (err)
++			ret = err;
++	}
++	return ret;
++}
++
++static int cs35l41_pdx_stop_pair(struct cs35l41_pdx_monitor *monitor)
++{
++	int ret = 0;
++
++	/* A confirmed cutoff has already invalidated both caches. */
++	if (!monitor->armed && monitor->reset_confirmed)
++		return -EIO;
++
++	/* Leave the deadline in force through the last shutdown transfer. */
++	if (!READ_ONCE(monitor->expired))
++		ret = cs35l41_pdx_quiesce(monitor->amps);
++	cancel_delayed_work_sync(&monitor->deadline);
++	monitor->armed = false;
++	if (monitor->expired || ret == -ENOTRECOVERABLE)
++		return cs35l41_pdx_cutoff(monitor);
++	return ret;
++}
++
++/* Require an explicit, symmetric DSP route. Keep the existing ASP route cold. */
++static int cs35l41_pdx_pair(struct cs35l41_pdx_monitor *monitor)
++{
++	struct cs35l41_private **amps = monitor->amps;
++	u32 source[2];
++	int i, ret;
++
++	for (i = 0; i < 2; i++) {
++		if (READ_ONCE(amps[i]->pdx_blocked)) {
++			ret = -EIO;
++			goto stop;
++		}
++		ret = regmap_read_bypassed(amps[i]->regmap, CS35L41_DAC_PCM1_SRC, &source[i]);
++		if (ret)
++			goto stop;
++	}
++	if (source[0] != source[1]) {
++		ret = -EINVAL;
++		goto stop;
++	}
++	if (source[0] == CS35L41_INPUT_SRC_ASPRX1) {
++		ret = 0;
++		goto stop;
++	}
++	for (i = 0; i < 2; i++) {
++		if (!amps[i]->reset_gpio || amps[0]->reset_gpio == amps[1]->reset_gpio ||
++		    gpiod_is_active_low(amps[i]->reset_gpio) ||
++		    gpiod_get_value_cansleep(amps[i]->reset_gpio) != 1) {
++			ret = -ENODEV;
++			goto stop;
++		}
++		ret = cs35l41_pdx_guard(amps[i], amps[i]->pdx_powered);
++		if (ret)
++			goto stop;
++	}
++	if (!monitor->armed) {
++		ret = cs35l41_pdx_renew(monitor);
++		if (ret)
++			goto stop;
++	}
++	for (i = 0; i < 2; i++) {
++		if (READ_ONCE(amps[i]->pdx_blocked)) {
++			ret = -EIO;
++			goto stop;
++		}
++		if (amps[i]->pdx_powered)
++			continue;
++		ret = cs35l41_pdx_start(amps[i]);
++		if (ret)
++			goto stop;
++	}
++	for (i = 0; i < 2; i++) {
++		ret = cs35l41_pdx_verify(amps[i]);
++		if (ret)
++			goto stop;
++	}
++	return 0;
++stop:
++	return cs35l41_pdx_stop_pair(monitor) ?: ret;
++}
++
++static int cs35l41_pdx_schedule(struct cs35l41_pdx_monitor *monitor)
++{
++	int ret;
++
++	if (READ_ONCE(monitor->amps[0]->pdx_blocked) ||
++	    READ_ONCE(monitor->amps[1]->pdx_blocked))
++		ret = -EIO;
++	else
++		ret = cs35l41_pdx_renew(monitor);
++	if (ret)
++		return cs35l41_pdx_stop_pair(monitor) ?: ret;
++	schedule_delayed_work(&monitor->work, msecs_to_jiffies(100));
++	return 0;
++}
++
++/*
++ * STOP synchronously drains the regular monitor. Never take the FE stream
++ * lock from that monitor. Pin playback links with the DPCM mutex and
++ * retry on contention since hw_free drains this work under that mutex.
++ */
++static void cs35l41_pdx_xrun(struct work_struct *work)
++{
++	const int stream = SNDRV_PCM_STREAM_PLAYBACK;
++	struct cs35l41_pdx_monitor *monitor;
++	struct snd_soc_pcm_runtime *be;
++	struct snd_soc_dpcm *dpcm;
++
++	monitor = container_of(to_delayed_work(work), struct cs35l41_pdx_monitor, xrun);
++	be = monitor->be;
++	if (!mutex_trylock(&be->card->pcm_mutex)) {
++		schedule_delayed_work(&monitor->xrun, msecs_to_jiffies(10));
++		return;
++	}
++
++	for_each_dpcm_fe(be, stream, dpcm) {
++		struct snd_pcm_substream *fe;
++
++		if (dpcm->state == SND_SOC_DPCM_LINK_STATE_FREE)
++			continue;
++		fe = snd_soc_dpcm_get_substream(dpcm->fe, stream);
++		if (fe)
++			snd_pcm_stop_xrun(fe);
++	}
++	snd_soc_dpcm_mutex_unlock(be);
++}
++
++static void cs35l41_pdx_watch(struct work_struct *work)
++{
++	struct cs35l41_pdx_monitor *monitor;
++	struct cs35l41_private *amp;
++	int ret, i;
++
++	monitor = container_of(to_delayed_work(work), struct cs35l41_pdx_monitor, work);
++	for (i = 0; i < 2; i++) {
++		amp = monitor->amps[i];
++		if (READ_ONCE(monitor->amps[0]->pdx_blocked) ||
++		    READ_ONCE(monitor->amps[1]->pdx_blocked))
++			ret = -EIO;
++		else
++			ret = cs35l41_pdx_verify(amp);
++		if (ret) {
++			monitor->error = cs35l41_pdx_stop_pair(monitor) ?: ret;
++			dev_err_ratelimited(amp->dev, "Stereo protection failed: %d\n", ret);
++			goto report;
++		}
++	}
++	monitor->error = cs35l41_pdx_schedule(monitor);
++report:
++	if (monitor->error)
++		schedule_delayed_work(&monitor->xrun, 0);
++}
++
++static void cs35l41_pdx_detach(struct cs35l41_private *amp)
++{
++	struct cs35l41_pdx_monitor *monitor = amp->monitor;
++
++	if (!monitor)
++		return;
++	cancel_delayed_work_sync(&monitor->work);
++	disable_delayed_work_sync(&monitor->xrun);
++	cs35l41_pdx_stop_pair(monitor);
++	monitor->amps[0]->monitor = NULL;
++	monitor->amps[1]->monitor = NULL;
++	kfree(monitor);
++}
++
++static int cs35l41_pdx_transition(struct cs35l41_pdx_monitor *monitor, int cmd)
++{
++	struct cs35l41_private **amps = monitor->amps;
++	int ret;
++
++	cancel_delayed_work_sync(&monitor->work);
++	switch (cmd) {
++	case SNDRV_PCM_TRIGGER_STOP:
++		/* Complete the DPCM stop after a confirmed asynchronous reset. */
++		if (!monitor->armed && monitor->reset_confirmed)
++			return 0;
++		fallthrough;
++	case SNDRV_PCM_TRIGGER_SUSPEND:
++	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
++		ret = cs35l41_pdx_stop_pair(monitor);
++		if (ret)
++			monitor->error = ret;
++		return ret;
++	case SNDRV_PCM_TRIGGER_START:
++	case SNDRV_PCM_TRIGGER_RESUME:
++	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
++		/* A fault requires hw_free and fresh firmware on both sides. */
++		if (monitor->error)
++			return monitor->error;
++		ret = cs35l41_pdx_pair(monitor);
++		if (!ret && (!amps[0]->pdx_powered || !amps[1]->pdx_powered))
++			ret = -EINVAL;
++		if (ret) {
++			monitor->error = ret;
++			return ret;
++		}
++		monitor->error = cs35l41_pdx_schedule(monitor);
++		return monitor->error;
++	default:
++		monitor->error = cs35l41_pdx_stop_pair(monitor) ?: -EINVAL;
++		return monitor->error;
++	}
++}
++
++static int cs35l41_pdx_arm(struct cs35l41_private **amps, struct snd_soc_pcm_runtime *be)
++{
++	struct cs35l41_pdx_monitor *monitor = amps[1]->monitor;
++	int ret;
++
++	if (monitor) {
++		if (monitor->amps[0] != amps[0] || monitor->be != be)
++			return -EBUSY;
++		return cs35l41_pdx_transition(monitor, SNDRV_PCM_TRIGGER_START);
++	}
++	if (amps[0]->monitor)
++		return -EBUSY;
++
++	monitor = kzalloc_obj(*monitor);
++	if (!monitor)
++		return -ENOMEM;
++	monitor->be = be;
++	INIT_DELAYED_WORK(&monitor->xrun, cs35l41_pdx_xrun);
++	INIT_DELAYED_WORK(&monitor->work, cs35l41_pdx_watch);
++	INIT_DELAYED_WORK(&monitor->deadline, cs35l41_pdx_expire);
++	monitor->amps[0] = amps[0];
++	monitor->amps[1] = amps[1];
++	ret = cs35l41_pdx_pair(monitor);
++	if (!ret && amps[1]->pdx_powered)
++		ret = cs35l41_pdx_schedule(monitor);
++	if (ret || !amps[1]->pdx_powered) {
++		kfree(monitor);
++		return ret;
++	}
++
++	amps[0]->monitor = monitor;
++	amps[1]->monitor = monitor;
++	return 0;
++}
++
++/* Q6AFE prepares the port before either codec. Commit once on the last DAI. */
++static int cs35l41_prepare(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct cs35l41_private *amp = snd_soc_component_get_drvdata(dai->component);
++	struct cs35l41_private *amps[2];
++	struct snd_soc_component *peer;
++	int ret;
++
++	if (!amp->dsp.fixed_firmware || substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
++		return 0;
++	if (!substream->pcm->nonatomic || rtd->dai_link->num_codecs != 2)
++		return -EINVAL;
++	if (dai != snd_soc_rtd_to_codec(rtd, 1))
++		return 0;
++	peer = snd_soc_rtd_to_codec(rtd, 0)->component;
++	if (peer == dai->component || peer->driver != dai->component->driver)
++		return -EINVAL;
++	amps[0] = snd_soc_component_get_drvdata(peer);
++	amps[1] = amp;
++	if (!amps[0]->dsp.fixed_firmware)
++		return -EINVAL;
++
++	snd_soc_dapm_mutex_lock(rtd->card);
++	ret = cs35l41_pdx_arm(amps, rtd);
++	snd_soc_dapm_mutex_unlock(rtd->card);
++	return ret;
++}
++
++/* PDX215 uses non-atomic QCOM DPCM links. Only the last DAI acts. */
++static int cs35l41_trigger(struct snd_pcm_substream *substream, int cmd, struct snd_soc_dai *dai)
++{
++	struct cs35l41_private *amp = snd_soc_component_get_drvdata(dai->component);
++
++	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK || !amp->monitor ||
++	    amp->monitor->amps[1] != amp)
++		return 0;
++	return cs35l41_pdx_transition(amp->monitor, cmd);
++}
++
++static int cs35l41_hw_free(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
++{
++	struct cs35l41_private *amp = snd_soc_component_get_drvdata(dai->component);
++
++	if (!amp->dsp.fixed_firmware || substream->stream != SNDRV_PCM_STREAM_PLAYBACK ||
++	    atomic_read(&amp->dsp_owner) != CS35L41_DSP_PLAYBACK)
++		return 0;
++
++	cs35l41_pdx_detach(amp);
++	wm_adsp_stop(&amp->dsp);
++	wm_adsp_power_down(&amp->dsp);
++	atomic_set_release(&amp->dsp_owner, CS35L41_DSP_IDLE);
++	return 0;
++}
++
+ static const struct snd_soc_dai_ops cs35l41_ops = {
+ 	.set_fmt = cs35l41_set_dai_fmt,
+-	.hw_params = cs35l41_pcm_hw_params,
++	.set_bclk_ratio = cs35l41_set_bclk_ratio,
++	.hw_params = cs35l41_hw_params,
++	.prepare = cs35l41_prepare,
++	.trigger = cs35l41_trigger,
++	.hw_free = cs35l41_hw_free,
+ 	.set_sysclk = cs35l41_dai_set_sysclk,
+ 	.set_channel_map = cs35l41_set_channel_map,
+ 	.auto_selectable_formats = &cs35l41_selectable_formats,
+@@ -1100,6 +2206,14 @@
+ 	dsp->fw = 9; /* 9 is WM_ADSP_FW_SPK_PROT in wm_adsp.c */
+ 	dsp->toggle_preload = true;
+ 
++	/* The PDX215 speakers have different protection coefficients. */
++	if (dsp->system_name && !strcmp(dsp->system_name, "sony-pdx215")) {
++		dsp->fixed_firmware = true;
++		dsp->bin_mandatory = true;
++		dsp->control_add = cs35l41_cal_control_add;
++		dsp->pre_run = cs35l41_cal_pre_run;
++	}
++
+ 	cs35l41_configure_cs_dsp(cs35l41->dev, cs35l41->regmap, &dsp->cs_dsp);
+ 
+ 	ret = cs35l41_write_fs_errata(cs35l41->dev, cs35l41->regmap);
+@@ -1124,6 +2238,7 @@
+ 	default:
+ 		dev_err(cs35l41->dev, "wm_halo_init failed - Invalid Boost Type: %d\n",
+ 			cs35l41->hw_cfg.bst_type);
++		ret = -EINVAL;
+ 		goto err_dsp;
+ 	}
+ 
+@@ -1132,9 +2247,12 @@
+ 		dev_err(cs35l41->dev, "Write DSP1RX5_SRC: %d failed: %d\n", dsp1rx5_src, ret);
+ 		goto err_dsp;
+ 	}
+-	ret = regmap_write(cs35l41->regmap, CS35L41_DSP1_RX6_SRC, CS35L41_INPUT_SRC_VBSTMON);
++	/* Sony's PDX215 protection firmware takes the Class H target on RX6. */
++	ret = regmap_write(cs35l41->regmap, CS35L41_DSP1_RX6_SRC,
++			   dsp->fixed_firmware && cs35l41->hw_cfg.bst_type == CS35L41_INT_BOOST ?
++			   CS35L41_INPUT_SRC_CLASSH : CS35L41_INPUT_SRC_VBSTMON);
+ 	if (ret < 0) {
+-		dev_err(cs35l41->dev, "Write CS35L41_INPUT_SRC_VBSTMON failed: %d\n", ret);
++		dev_err(cs35l41->dev, "Write DSP1RX6_SRC failed: %d\n", ret);
+ 		goto err_dsp;
+ 	}
+ 	ret = regmap_write(cs35l41->regmap, CS35L41_DSP1_RX7_SRC,
+@@ -1209,6 +2327,40 @@
+ 	return ret;
+ }
+ 
++static int cs35l41_apply_otp(struct cs35l41_private *cs35l41, unsigned int revid)
++{
++	struct device *dev = cs35l41->dev;
++	struct regmap *map = cs35l41->regmap;
++	int ret;
++
++	ret = cs35l41_test_key_unlock(dev, map);
++	if (!ret)
++		ret = cs35l41_register_errata_patch(dev, map, revid);
++	if (!ret) {
++		ret = cs35l41_otp_unpack(dev, map);
++		if (ret)
++			dev_err_probe(dev, ret, "OTP Unpack failed\n");
++	}
++
++	return cs35l41_relock(cs35l41, ret);
++}
++
++static int cs35l41_set_irq_masks(struct cs35l41_private *cs35l41)
++{
++	int ret;
++
++	ret = regmap_write(cs35l41->regmap, CS35L41_IRQ1_MASK1, CS35L41_INT1_MASK_DEFAULT);
++	if (ret)
++		return ret;
++
++	if (cs35l41->hw_cfg.bst_type == CS35L41_SHD_BOOST_PASS ||
++	    cs35l41->hw_cfg.bst_type == CS35L41_SHD_BOOST_ACTV)
++		return regmap_update_bits(cs35l41->regmap, CS35L41_IRQ1_MASK3,
++					  CS35L41_INT3_PLL_LOCK_MASK, 0);
++
++	return 0;
++}
++
+ int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *hw_cfg)
+ {
+ 	u32 regid, reg_revid, i, mtl_revid, chipid_match;
+@@ -1289,29 +2441,17 @@
+ 		goto err;
+ 	}
+ 
+-	cs35l41_test_key_unlock(cs35l41->dev, cs35l41->regmap);
+-
+-	ret = cs35l41_register_errata_patch(cs35l41->dev, cs35l41->regmap, reg_revid);
++	ret = cs35l41_apply_otp(cs35l41, reg_revid);
+ 	if (ret)
+ 		goto err;
+ 
+-	ret = cs35l41_otp_unpack(cs35l41->dev, cs35l41->regmap);
+-	if (ret < 0) {
+-		dev_err_probe(cs35l41->dev, ret, "OTP Unpack failed\n");
++	irq_pol = cs35l41_gpio_config(cs35l41->regmap, &cs35l41->hw_cfg);
++
++	ret = cs35l41_set_irq_masks(cs35l41);
++	if (ret) {
++		dev_err_probe(cs35l41->dev, ret, "Failed to set interrupt masks\n");
+ 		goto err;
+ 	}
+-
+-	cs35l41_test_key_lock(cs35l41->dev, cs35l41->regmap);
+-
+-	irq_pol = cs35l41_gpio_config(cs35l41->regmap, &cs35l41->hw_cfg);
+-
+-	/* Set interrupt masks for critical errors */
+-	regmap_write(cs35l41->regmap, CS35L41_IRQ1_MASK1,
+-		     CS35L41_INT1_MASK_DEFAULT);
+-	if (cs35l41->hw_cfg.bst_type == CS35L41_SHD_BOOST_PASS ||
+-	    cs35l41->hw_cfg.bst_type == CS35L41_SHD_BOOST_ACTV)
+-		regmap_update_bits(cs35l41->regmap, CS35L41_IRQ1_MASK3, CS35L41_INT3_PLL_LOCK_MASK,
+-				   0 << CS35L41_INT3_PLL_LOCK_SHIFT);
+ 
+ 	ret = devm_request_threaded_irq(cs35l41->dev, cs35l41->irq, NULL, cs35l41_irq,
+ 					IRQF_ONESHOT | IRQF_SHARED | irq_pol,
+@@ -1324,16 +2464,16 @@
+ 	ret = cs35l41_set_pdata(cs35l41);
+ 	if (ret < 0) {
+ 		dev_err_probe(cs35l41->dev, ret, "Set pdata failed\n");
+-		goto err;
++		goto err_irq;
+ 	}
+ 
+ 	ret = cs35l41_get_system_name(cs35l41);
+ 	if (ret < 0)
+-		goto err;
++		goto err_irq;
+ 
+ 	ret = cs35l41_dsp_init(cs35l41);
+ 	if (ret < 0)
+-		goto err;
++		goto err_name;
+ 
+ 	pm_runtime_set_autosuspend_delay(cs35l41->dev, 3000);
+ 	pm_runtime_use_autosuspend(cs35l41->dev);
+@@ -1341,9 +2481,8 @@
+ 	pm_runtime_get_noresume(cs35l41->dev);
+ 	pm_runtime_enable(cs35l41->dev);
+ 
+-	ret = devm_snd_soc_register_component(cs35l41->dev,
+-					      &soc_component_dev_cs35l41,
+-					      cs35l41_dai, ARRAY_SIZE(cs35l41_dai));
++	ret = snd_soc_register_component(cs35l41->dev, &soc_component_dev_cs35l41,
++					 cs35l41_dai, ARRAY_SIZE(cs35l41_dai));
+ 	if (ret < 0) {
+ 		dev_err_probe(cs35l41->dev, ret, "Register codec failed\n");
+ 		goto err_pm;
+@@ -1362,6 +2501,10 @@
+ 	pm_runtime_put_noidle(cs35l41->dev);
+ 
+ 	wm_adsp2_remove(&cs35l41->dsp);
++err_name:
++	kfree(cs35l41->dsp.system_name);
++err_irq:
++	devm_free_irq(cs35l41->dev, cs35l41->irq, cs35l41);
+ err:
+ 	cs35l41_safe_reset(cs35l41->regmap, cs35l41->hw_cfg.bst_type);
+ 	regulator_bulk_disable(CS35L41_NUM_SUPPLIES, cs35l41->supplies);
+@@ -1374,6 +2517,7 @@
+ void cs35l41_remove(struct cs35l41_private *cs35l41)
+ {
+ 	pm_runtime_get_sync(cs35l41->dev);
++	snd_soc_unregister_component(cs35l41->dev);
+ 	pm_runtime_dont_use_autosuspend(cs35l41->dev);
+ 	pm_runtime_disable(cs35l41->dev);
+ 
+@@ -1382,8 +2526,9 @@
+ 	    cs35l41->hw_cfg.bst_type == CS35L41_SHD_BOOST_ACTV)
+ 		regmap_update_bits(cs35l41->regmap, CS35L41_IRQ1_MASK3, CS35L41_INT3_PLL_LOCK_MASK,
+ 				   1 << CS35L41_INT3_PLL_LOCK_SHIFT);
++	devm_free_irq(cs35l41->dev, cs35l41->irq, cs35l41);
++	wm_adsp2_remove(&cs35l41->dsp);
+ 	kfree(cs35l41->dsp.system_name);
+-	wm_adsp2_remove(&cs35l41->dsp);
+ 	cs35l41_safe_reset(cs35l41->regmap, cs35l41->hw_cfg.bst_type);
+ 
+ 	pm_runtime_put_noidle(cs35l41->dev);
+@@ -1428,20 +2573,19 @@
+ 		return ret;
+ 
+ 	/* Test key needs to be unlocked to allow the OTP settings to re-apply */
+-	cs35l41_test_key_unlock(cs35l41->dev, cs35l41->regmap);
+-	ret = regcache_sync(cs35l41->regmap);
+-	cs35l41_test_key_lock(cs35l41->dev, cs35l41->regmap);
+-
+-	wm_adsp_hibernate(&cs35l41->dsp, false);
++	ret = cs35l41_test_key_unlock(cs35l41->dev, cs35l41->regmap);
++	if (!ret)
++		ret = regcache_sync(cs35l41->regmap);
++	ret = cs35l41_relock(cs35l41, ret);
+ 
+ 	if (ret) {
+ 		dev_err(cs35l41->dev, "Failed to restore register cache: %d\n", ret);
+ 		return ret;
+ 	}
+ 
+-	cs35l41_init_boost(cs35l41->dev, cs35l41->regmap, &cs35l41->hw_cfg);
+-
+-	return 0;
++	wm_adsp_hibernate(&cs35l41->dsp, false);
++
++	return cs35l41_init_boost(cs35l41->dev, cs35l41->regmap, &cs35l41->hw_cfg);
+ }
+ 
+ static int cs35l41_sys_suspend(struct device *dev)
+@@ -1494,3 +2638,4 @@
+ MODULE_DESCRIPTION("ASoC CS35L41 driver");
+ MODULE_AUTHOR("David Rhodes, Cirrus Logic Inc, <david.rhodes@cirrus.com>");
+ MODULE_LICENSE("GPL");
++MODULE_IMPORT_NS("FW_CS_DSP");
+diff --git a/sound/soc/codecs/cs35l41-lib.c b/sound/soc/codecs/cs35l41-lib.c
+--- a/sound/soc/codecs/cs35l41-lib.c
++++ b/sound/soc/codecs/cs35l41-lib.c
+@@ -903,7 +903,7 @@
+ int cs35l41_register_errata_patch(struct device *dev, struct regmap *reg, unsigned int reg_revid)
+ {
+ 	char *rev;
+-	int ret;
++	int ret, stop;
+ 
+ 	switch (reg_revid) {
+ 	case CS35L41_REVID_A0:
+@@ -930,11 +930,11 @@
+ 	if (ret)
+ 		dev_err(dev, "Failed to apply %s errata patch: %d\n", rev, ret);
+ 
+-	ret = regmap_write(reg, CS35L41_DSP1_CCM_CORE_CTRL, 0);
+-	if (ret < 0)
+-		dev_err(dev, "Write CCM_CORE_CTRL failed: %d\n", ret);
+-
+-	return ret;
++	stop = regmap_write(reg, CS35L41_DSP1_CCM_CORE_CTRL, 0);
++	if (stop < 0)
++		dev_err(dev, "Write CCM_CORE_CTRL failed: %d\n", stop);
++
++	return ret ?: stop;
+ }
+ EXPORT_SYMBOL_GPL(cs35l41_register_errata_patch);
+ 
+@@ -943,10 +943,19 @@
+ 			 unsigned int rx_num, const unsigned int *rx_slot)
+ {
+ 	unsigned int val, mask;
+-	int i;
+-
+-	if (tx_num > 4 || rx_num > 2)
++	int i, ret;
++
++	if (tx_num > 4 || rx_num > 2 || (tx_num && !tx_slot) || (rx_num && !rx_slot))
+ 		return -EINVAL;
++
++	/* Validate both maps before writing either. Each slot occupies six bits. */
++	for (i = 0; i < tx_num; i++)
++		if (tx_slot[i] > 0x3f)
++			return -EINVAL;
++
++	for (i = 0; i < rx_num; i++)
++		if (rx_slot[i] > 0x3f)
++			return -EINVAL;
+ 
+ 	val = 0;
+ 	mask = 0;
+@@ -955,7 +964,14 @@
+ 		val |= rx_slot[i] << (i * 8);
+ 		mask |= 0x3F << (i * 8);
+ 	}
+-	regmap_update_bits(reg, CS35L41_SP_FRAME_RX_SLOT, mask, val);
++	if (rx_num) {
++		ret = regmap_update_bits(reg, CS35L41_SP_FRAME_RX_SLOT, mask, val);
++		if (ret)
++			return ret;
++	}
++
++	if (!tx_num)
++		return 0;
+ 
+ 	val = 0;
+ 	mask = 0;
+@@ -964,9 +980,7 @@
+ 		val |= tx_slot[i] << (i * 8);
+ 		mask |= 0x3F << (i * 8);
+ 	}
+-	regmap_update_bits(reg, CS35L41_SP_FRAME_TX_SLOT, mask, val);
+-
+-	return 0;
++	return regmap_update_bits(reg, CS35L41_SP_FRAME_TX_SLOT, mask, val);
+ }
+ EXPORT_SYMBOL_GPL(cs35l41_set_channels);
+ 
+@@ -1069,10 +1083,8 @@
+ 		return ret;
+ 	}
+ 
+-	regmap_update_bits(regmap, CS35L41_PWR_CTRL2, CS35L41_BST_EN_MASK,
+-			   CS35L41_BST_EN_DEFAULT << CS35L41_BST_EN_SHIFT);
+-
+-	return 0;
++	return regmap_update_bits(regmap, CS35L41_PWR_CTRL2, CS35L41_BST_EN_MASK,
++				  CS35L41_BST_EN_DEFAULT << CS35L41_BST_EN_SHIFT);
+ }
+ 
+ static const struct reg_sequence cs35l41_safe_to_reset[] = {
+@@ -1221,7 +1233,7 @@
+ int cs35l41_global_enable(struct device *dev, struct regmap *regmap, enum cs35l41_boost_type b_type,
+ 			  int enable, struct cs_dsp *dsp)
+ {
+-	int ret;
++	int ret, ack;
+ 	unsigned int gpio1_func, pad_control, pwr_ctrl1, pwr_ctrl3, int_status, pup_pdn_mask;
+ 	unsigned int pwr_ctl1_val;
+ 	struct reg_sequence cs35l41_mdsync_down_seq[] = {
+@@ -1293,7 +1305,9 @@
+ 			dev_err(dev, "Enable(%d) failed: %d\n", enable, ret);
+ 
+ 		/* Clear PUP/PDN status */
+-		regmap_write(regmap, CS35L41_IRQ1_STATUS1, pup_pdn_mask);
++		ack = regmap_write(regmap, CS35L41_IRQ1_STATUS1, pup_pdn_mask);
++		if (!ret)
++			ret = ack;
+ 		break;
+ 	case CS35L41_EXT_BOOST:
+ 	case CS35L41_EXT_BOOST_NO_VSPK_SWITCH:
+diff --git a/sound/soc/codecs/cs35l41.h b/sound/soc/codecs/cs35l41.h
+--- a/sound/soc/codecs/cs35l41.h
++++ b/sound/soc/codecs/cs35l41.h
+@@ -10,7 +10,10 @@
+ #ifndef __CS35L41_H__
+ #define __CS35L41_H__
+ 
++#include <linux/firmware/cirrus/wmfw.h>
+ #include <linux/gpio/consumer.h>
++#include <linux/iopoll.h>
++#include <linux/regmap.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/firmware.h>
+ #include <sound/core.h>
+@@ -33,7 +36,173 @@
+ 	int irq;
+ 	/* GPIO for /RST */
+ 	struct gpio_desc *reset_gpio;
++	__be32 calibration[3];
++	atomic_t dsp_owner;
++	bool pdx_powered;
++	bool pdx_blocked;
++	struct cs35l41_pdx_monitor *monitor;
+ };
++
++/* PDX215 fixed firmware protocol shared with the muted hardware probe. */
++#define CS35L41_PDX_MBOX_REPLY BIT(21)
++#define CS35L41_PDX_MBOX_REQUEST BIT(20)
++
++static inline int cs35l41_pdx_read_status(struct cs_dsp *dsp, const char *name,
++					  unsigned int alg, unsigned int offset, u32 *value)
++{
++	struct cs_dsp_coeff_ctl *ctl;
++	__be32 raw;
++	int ret;
++
++	guard(mutex)(&dsp->pwr_lock);
++	ctl = cs_dsp_get_ctl(dsp, name, WMFW_ADSP2_XM, alg);
++	if (!dsp->running || dsp->hibernating || !ctl || !ctl->enabled ||
++	    !ctl->subname || strcmp(ctl->subname, name) || ctl->offset != offset ||
++	    ctl->len != sizeof(raw) || ctl->type != WMFW_CTL_TYPE_BYTES ||
++	    !(ctl->flags & WMFW_CTL_FLAG_VOLATILE) ||
++	    !(ctl->flags & WMFW_CTL_FLAG_READABLE))
++		return -EINVAL;
++
++	ret = cs_dsp_coeff_read_ctrl(ctl, 0, &raw, sizeof(raw));
++	if (ret)
++		return ret;
++
++	*value = be32_to_cpu(raw);
++	return 0;
++}
++
++/* Sony CSPL threshold logger. Read without clearing any firmware evidence. */
++static inline int cs35l41_pdx_check_limits(struct cs35l41_private *amp)
++{
++	static const char * const names[] = {
++		"BDLOG_OVER_TEMP_COUNT",
++		"BDLOG_OVER_EXC_COUNT",
++		"BDLOG_ABNORMAL_MUTE",
++	};
++	struct cs_dsp *dsp = &amp->dsp.cs_dsp;
++	int i, ret;
++	u32 val;
++
++	/* VMON_LOW_FLAG is also set during normal muted playback. */
++	for (i = 0; i < ARRAY_SIZE(names); i++) {
++		ret = cs35l41_pdx_read_status(dsp, names[i], 0xcd, 0x44 + i, &val);
++		if (ret)
++			return ret;
++		if (val) {
++			WRITE_ONCE(amp->pdx_blocked, true);
++			dev_err_ratelimited(amp->dev, "Speaker protection: %s\n", names[i]);
++			return -EIO;
++		}
++	}
++
++	return 0;
++}
++
++/* Keep the DSP-owned mask out of the host regcache, including on failure. */
++static inline int cs35l41_pdx_set_mask(struct regmap *map, u32 mask)
++{
++	const struct reg_sequence seq = { CS35L41_IRQ2_MASK2, mask };
++	u32 val;
++	int ret;
++
++	ret = regmap_multi_reg_write_bypassed(map, &seq, 1);
++	if (ret)
++		return ret;
++	ret = regmap_read_bypassed(map, CS35L41_IRQ2_MASK2, &val);
++	if (ret)
++		return ret;
++
++	return val == mask ? 0 : -EIO;
++}
++
++static inline int cs35l41_pdx_require_lock(struct regmap *map)
++{
++	u32 raw;
++	int ret;
++
++	ret = regmap_read_bypassed(map, CS35L41_IRQ1_RAW_STATUS3, &raw);
++	if (ret)
++		return ret;
++	return raw & CS35L41_PLL_LOCK ? 0 : -ENOLINK;
++}
++
++/* Sony's CSPL handshake requires a fresh interrupt and the mailbox state. */
++static inline int cs35l41_pdx_command(struct cs35l41_private *amp, bool pause)
++{
++	struct regmap *map = amp->regmap;
++	u32 mask, val;
++	int ret, restore;
++
++	ret = regmap_read_bypassed(map, CS35L41_IRQ2_MASK2, &mask);
++	if (ret)
++		return ret;
++	ret = regmap_write(map, CS35L41_IRQ2_STATUS2, CS35L41_PDX_MBOX_REQUEST);
++	if (ret)
++		return ret;
++	ret = regmap_write(map, CS35L41_IRQ1_STATUS2, CS35L41_PDX_MBOX_REPLY);
++	if (ret)
++		return ret;
++	ret = regmap_read(map, CS35L41_IRQ1_STATUS2, &val);
++	if (ret || (val & CS35L41_PDX_MBOX_REPLY))
++		return ret ?: -EBUSY;
++
++	if (mask & CS35L41_PDX_MBOX_REQUEST) {
++		ret = cs35l41_pdx_set_mask(map, mask & ~CS35L41_PDX_MBOX_REQUEST);
++		if (ret)
++			goto restore_mask;
++	}
++	ret = cs35l41_pdx_require_lock(map);
++	if (ret)
++		goto restore_mask;
++	ret = regmap_write(map, CS35L41_DSP_VIRT1_MBOX_1,
++			   pause ? CSPL_MBOX_CMD_PAUSE : CSPL_MBOX_CMD_RESUME);
++	if (ret)
++		goto restore_mask;
++	ret = regmap_read_poll_timeout(map, CS35L41_IRQ1_STATUS2, val,
++				       val & CS35L41_PDX_MBOX_REPLY, 1000, 10000);
++	if (!ret)
++		ret = regmap_write(map, CS35L41_IRQ1_STATUS2, CS35L41_PDX_MBOX_REPLY);
++restore_mask:
++	if (mask & CS35L41_PDX_MBOX_REQUEST) {
++		restore = cs35l41_pdx_set_mask(map, mask);
++		if (restore) {
++			if (cs35l41_pdx_set_mask(map, mask))
++				dev_err(amp->dev, "PDX protection: mask restore failed\n");
++			return restore;
++		}
++	}
++	if (ret)
++		return ret;
++	ret = regmap_read(map, CS35L41_DSP_MBOX_2, &val);
++	if (ret)
++		return ret;
++
++	if (val != (pause ? CSPL_MBOX_STS_PAUSED : CSPL_MBOX_STS_RUNNING))
++		return -ENOMSG;
++	return cs35l41_pdx_require_lock(map);
++}
++
++/* The pre_run callback has checked the exact XM layout before starting. */
++static inline int cs35l41_pdx_check_record(struct cs35l41_private *amp)
++{
++	static const unsigned int offsets[] = { 6, 8, 9 };
++	struct cs_dsp *dsp = &amp->dsp.cs_dsp;
++	int i, ret;
++	u32 word;
++
++	guard(mutex)(&dsp->pwr_lock);
++	if (!dsp->running || dsp->hibernating)
++		return -EIO;
++	for (i = 0; i < ARRAY_SIZE(offsets); i++) {
++		ret = cs_dsp_read_data_word(dsp, WMFW_ADSP2_XM, 0x94 + offsets[i], &word);
++		if (ret)
++			return ret;
++		if (word != be32_to_cpu(amp->calibration[i]))
++			return -EBADMSG;
++	}
++
++	return 0;
++}
+ 
+ int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *hw_cfg);
+ void cs35l41_remove(struct cs35l41_private *cs35l41);

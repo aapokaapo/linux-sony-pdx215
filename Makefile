@@ -6,6 +6,7 @@ kernel:
 check:
 	./scripts/build-kernel.sh --check
 	bash tests/config.sh
+	@set -e; for test in tests/*.py; do python3 -B "$$test"; done
 configure:
 	./scripts/build-kernel.sh --configure
 modules:

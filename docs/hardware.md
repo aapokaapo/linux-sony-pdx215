@@ -56,11 +56,29 @@ address in the device tree.
 | Bluetooth | QCA HCI over GENI UART18 with CTS/RFR, WCN6855 shared power sequencing, BR/EDR, LE, HID, RFCOMM and PAN | Verify board-specific calibration, cold power-on, pairing, suspend and concurrent transfers. |
 | NFC | SN1X0 at I2C15 address 0x28 using the generic NXP NCI transport with the Sony rising-edge IRQ | Confirm CORE_RESET, CORE_INIT and tag reads. No secure element, payment support or firmware update procedure. |
 | USB-C DisplayPort | MSM DP, QMP combo PHY, GPIO SBU mux and DP Alt Mode, initially two lanes | Monitor hotplug, AUX readout, native modes and USB 3 traffic. DP audio has no sound-card route yet. |
-| Headset | RX0 stereo WCD playback, TX0/AIF2 headset capture, existing TX3/AIF1 internal capture | Check SoundWire startup and board mixer routing. ALSA policy belongs in the distribution. |
-| Speakers | CS35L41 I2C driver with both upstream amp nodes | Verify both probes, the shared reset and IRQ, firmware, protection profiles and I2S routing. No speaker playback route. |
+| Wired audio | WCD938x headphone playback on MultiMedia1, headset and internal microphone capture on MultiMedia2 | Tested wired stereo channel order and capture on an XQ-BC52 development build. Use a matching ALSA UCM profile. |
+| Internal speakers | Senary MI2S and two CS35L41 codecs with shared fault handling | **Playback disabled.** Only brief diagnostic tests have run. The public build keeps the outputs isolated. |
 | Torch and flash | PM8350C channels 1 and 4, off at startup, 100 mA total torch, 200 mA total flash, 100 ms maximum pulse | Verify at minimum brightness first, then test timeout, shutdown and thermal behavior. No synchronized camera strobe. |
 | Touch | Explicit post-boot AC3792 client with 10 ms input polling while open, ten slots and a bounded 64-record FIFO read | Confirm multitouch, release, wake, latency and power use before changing the boot default. |
 | Camera clocks | SM8350 CAMCC with its MMCX/MX votes, clocks, resets and power domains | Check clock provider probe. There are no camera capture nodes. |
+
+## Audio integration
+
+The [audio patches](../patches/sound/) provide SoundWire reset and port
+handling, LPASS mixer fixes, Q6ASM stream handling and a guarded stereo
+backend. The separate capture frontend avoids replacing the playback
+route when a recording starts. The headset and internal microphones
+share a capture path. Select one input at a time.
+
+The speaker path requires matching left and right protection firmware,
+tuning and the individual handset's calibration. These inputs are absent
+from the repository. The driver checks DSP state, thermal and excursion
+events, locks mixer settings during playback and reports protection
+failures to ALSA. The digital mute and output interlock remain in place.
+Short tests on a development build showed that current monitor readings
+depend on output enable even at digital mute. Continuous power and
+temperature limits remain unvalidated. Do not copy calibration between
+phones or enable the speaker mixer as a substitute for a UCM route.
 
 ## Hardware still missing
 

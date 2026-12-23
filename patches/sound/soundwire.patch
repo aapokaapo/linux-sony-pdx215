@@ -1,0 +1,161 @@
+diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
+--- a/drivers/soundwire/qcom.c
++++ b/drivers/soundwire/qcom.c
+@@ -1209,6 +1209,9 @@
+ 	struct qcom_swrm_ctrl *ctrl = to_qcom_sdw(bus);
+ 	u32 offset = ctrl->reg_layout[SWRM_OFFSET_DP_BLOCK_CTRL_1];
+ 
++	if (!p_params->bps)
++		return 0;
++
+ 	return qcom_swrm_port_reg_write(ctrl, p_params->num,
+ 					SWRM_DPn_BLOCK_CTRL_1(offset, p_params->num),
+ 					p_params->bps - 1);
+@@ -1341,26 +1344,28 @@
+ 
+ 	list_for_each_entry(m_rt, &bus->m_rt_list, bus_node) {
+ 		list_for_each_entry(p_rt, &m_rt->port_list, port_node) {
++			if (p_rt->num == 0 || p_rt->num > ctrl->nports) {
++				dev_err(ctrl->dev, "master port %d out of range\n", p_rt->num);
++				return -EINVAL;
++			}
+ 			pcfg = &ctrl->pconfig[p_rt->num];
+ 			p_rt->transport_params.port_num = p_rt->num;
+-			if (pcfg->word_length != SWR_INVALID_PARAM) {
+-				sdw_fill_port_params(&p_rt->port_params,
+-					     p_rt->num,  pcfg->word_length + 1,
+-					     SDW_PORT_FLOW_MODE_ISOCH,
+-					     SDW_PORT_DATA_MODE_NORMAL);
+-			}
+-
++			p_rt->port_params.num = p_rt->num;
++			p_rt->port_params.flow_mode = SDW_PORT_FLOW_MODE_ISOCH;
++			p_rt->port_params.data_mode = SDW_PORT_DATA_MODE_NORMAL;
++			if (pcfg->word_length != SWR_INVALID_PARAM)
++				p_rt->port_params.bps = pcfg->word_length + 1;
+ 		}
+ 
+ 		list_for_each_entry(s_rt, &m_rt->slave_rt_list, m_rt_node) {
+ 			slave = s_rt->slave;
+ 			list_for_each_entry(p_rt, &s_rt->port_list, port_node) {
+-				m_port = slave->m_port_map[p_rt->num];
+-				/* port config starts at offset 0 so -1 from actual port number */
+-				if (m_port)
+-					pcfg = &ctrl->pconfig[m_port];
+-				else
+-					pcfg = &ctrl->pconfig[i];
++				if (!SDW_VALID_PORT_RANGE(p_rt->num))
++					return -EINVAL;
++				m_port = slave->m_port_map[p_rt->num] ?: i;
++				if (m_port > ctrl->nports)
++					return -EINVAL;
++				pcfg = &ctrl->pconfig[m_port];
+ 				p_rt->transport_params.port_num = p_rt->num;
+ 				p_rt->transport_params.sample_interval =
+ 					pcfg->si + 1;
+@@ -1401,6 +1406,9 @@
+ 	mutex_lock(&ctrl->port_lock);
+ 
+ 	list_for_each_entry(m_rt, &stream->master_list, stream_node) {
++		if (ctrl->bus.id != m_rt->bus->id)
++			continue;
++
+ 		port_mask = &ctrl->port_mask;
+ 		list_for_each_entry(p_rt, &m_rt->port_list, port_node)
+ 			clear_bit(p_rt->num, port_mask);
+@@ -1420,8 +1428,8 @@
+ 	struct sdw_port_runtime *p_rt;
+ 	struct sdw_slave *slave;
+ 	unsigned long *port_mask, allocated = 0;
+-	int maxport, pn, nports = 0;
+-	unsigned int m_port;
++	unsigned int maxport, pn, m_port, nports = 0;
++	int ret;
+ 	struct sdw_port_config *pconfig __free(kfree) = kzalloc_objs(*pconfig,
+ 								     ctrl->nports);
+ 	if (!pconfig)
+@@ -1456,17 +1464,21 @@
+ 		list_for_each_entry(s_rt, &m_rt->slave_rt_list, m_rt_node) {
+ 			slave = s_rt->slave;
+ 			list_for_each_entry(p_rt, &s_rt->port_list, port_node) {
++				if (!SDW_VALID_PORT_RANGE(p_rt->num)) {
++					ret = -EINVAL;
++					goto rollback;
++				}
+ 				m_port = slave->m_port_map[p_rt->num];
+ 				/* Port numbers start from 1 - 14*/
+ 				if (m_port)
+ 					pn = m_port;
+ 				else
+-					pn = find_first_zero_bit(port_mask, maxport);
+-
+-				if (pn >= maxport || nports >= maxport) {
++					pn = find_first_zero_bit(port_mask, maxport + 1);
++
++				if (pn > maxport || nports >= maxport) {
+ 					dev_err(ctrl->dev, "All ports busy\n");
+-					*port_mask &= ~allocated;
+-					return -EBUSY;
++					ret = -EBUSY;
++					goto rollback;
+ 				}
+ 				if (!test_and_set_bit(pn, port_mask))
+ 					__set_bit(pn, &allocated);
+@@ -1477,10 +1489,13 @@
+ 		}
+ 	}
+ 
+-	sdw_stream_add_master(&ctrl->bus, &sconfig, pconfig,
+-			      nports, stream);
+-
+-	return 0;
++	ret = sdw_stream_add_master(&ctrl->bus, &sconfig, pconfig, nports, stream);
++	if (!ret)
++		return 0;
++
++rollback:
++	ctrl->port_mask &= ~allocated;
++	return ret;
+ }
+ 
+ static int qcom_swrm_hw_params(struct snd_pcm_substream *substream,
+@@ -1489,14 +1504,8 @@
+ {
+ 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dai->dev);
+ 	struct sdw_stream_runtime *sruntime = ctrl->sruntime[dai->id];
+-	int ret;
+-
+-	ret = qcom_swrm_stream_alloc_ports(ctrl, sruntime, params,
+-					   substream->stream);
+-	if (ret)
+-		qcom_swrm_stream_free_ports(ctrl, sruntime);
+-
+-	return ret;
++
++	return qcom_swrm_stream_alloc_ports(ctrl, sruntime, params, substream->stream);
+ }
+ 
+ static int qcom_swrm_hw_free(struct snd_pcm_substream *substream,
+@@ -1617,7 +1626,8 @@
+ 	struct qcom_swrm_port_config *pcfg;
+ 	int i, ret, val;
+ 
+-	ctrl->reg_read(ctrl, SWRM_COMP_PARAMS, &val);
++	if (ctrl->reg_read(ctrl, SWRM_COMP_PARAMS, &val) != SDW_CMD_OK)
++		return -EIO;
+ 
+ 	ctrl->num_dout_ports = FIELD_GET(SWRM_COMP_PARAMS_DOUT_PORTS_MASK, val);
+ 	ctrl->num_din_ports = FIELD_GET(SWRM_COMP_PARAMS_DIN_PORTS_MASK, val);
+@@ -1641,6 +1651,12 @@
+ 
+ 		ctrl->num_dout_ports = val;
+ 	}
++
++	/* Port zero is reserved in the single-word allocation bitmap. */
++	if (ctrl->num_din_ports < 0 || ctrl->num_din_ports >= BITS_PER_LONG ||
++	    ctrl->num_dout_ports < 0 || ctrl->num_dout_ports >= BITS_PER_LONG ||
++	    ctrl->num_dout_ports + ctrl->num_din_ports >= BITS_PER_LONG)
++		return -EINVAL;
+ 
+ 	ctrl->nports = ctrl->num_dout_ports + ctrl->num_din_ports;
+ 

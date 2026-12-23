@@ -86,8 +86,9 @@ discovers this firmware. No synthetic watchdog DT node is needed.
 
 The driver supports 1 to 32 seconds. Temporary modules on an XQ-BC52
 confirmed registration, countdown under CPU load, keepalive and stop
-at 20 seconds. The counter reset during an idle interval. Automatic
-discovery at boot, suspend/resume and reset on expiry need further tests.
+at 20 seconds. A subsequent handset build confirmed automatic discovery
+and an active 20-second watchdog under systemd. The counter reset during
+an idle interval. Suspend/resume and reset on expiry need further tests.
 Check `/sys/class/watchdog/watchdog0/identity` for `Gunyah Watchdog`
 before enabling a distribution policy. Opening the device arms it.
 

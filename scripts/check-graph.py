@@ -85,6 +85,8 @@ for client in (wifi, bt):
     expect(client, 'vddaon-supply', get(pmu + '/regulators/ldo1', 'phandle'))
 expect(bt, 'vddbtcmx-supply', get(pmu + '/regulators/ldo4', 'phandle'))
 nfc = qup + '/i2c@884000/nfc@28'
+expect(qup + '/i2c@884000', 'status', 'okay', 's')
+expect(nfc, 'compatible', 'nxp,nxp-nci-i2c', 's')
 expect(nfc, 'reg', '28')
 gpio(nfc, 'enable-gpios', 62)
 gpio(nfc, 'firmware-gpios', 86)
@@ -99,9 +101,42 @@ for key, limit in [('led-max-microamp', 100000), ('flash-max-microamp', 200000),
 
 # The headset should neither claim the internal DMIC back end nor add a
 # second WCD component via aux-devs.
+# The SM8450 fallback selects the v9.2 LPASS TX widget table.
+# Preserve the DT string boundaries, including spaces within widget names.
+expect('/soc@0/codec@3220000', 'compatible',
+       'qcom,sm8350-lpass-tx-macro qcom,sm8450-lpass-tx-macro', 's')
+raw = subprocess.check_output(['fdtget', '-tbx', dt, '/sound', 'audio-routing'])
+raw = bytes(int(v, 16) for v in raw.split())
+routing = raw.removesuffix(b'\0').decode().split('\0')
+routes = list(zip(routing[::2], routing[1::2], strict=True))
+required = {('TX SWR_INPUT1', 'ADC2_OUTPUT'), ('AMIC2', 'MIC BIAS2'),
+            ('IN1_HPHL', 'HPHL_OUT'), ('IN2_HPHR', 'HPHR_OUT'),
+            ('TX DMIC0', 'VA DMIC0'), ('TX DMIC3', 'VA DMIC3'),
+            ('VA DMIC0', 'MIC BIAS3'), ('VA DMIC3', 'MIC BIAS1')}
+if len(routes) != len(set(routes)) or set(routes) != required:
+    raise ValueError(f'Unexpected Xperia audio routes: {routes}')
 if 'aux-devs' in props('/sound'):
     raise ValueError('WCD is already a DAI codec')
+aprs = '/soc@0/remoteproc@3000000/glink-edge/apr'
+asm = get(aprs + '/service@7/dais', 'phandle')
+for number in (1, 2):
+    frontend = f'/sound/mm{number}-dai-link'
+    expect(frontend, 'link-name', f'MultiMedia{number}', 's')
+    expect(frontend + '/cpu', 'sound-dai', f'{asm} {number - 1}')
+clock = get('/soc@0/clock-controller@32a9000', 'phandle')
+for index, addr in enumerate(('3210000', '3230000')):
+    bus = '/soc@0/soundwire@' + addr
+    expect(bus, 'resets', f'{clock} {index}')
+    expect(bus, 'reset-names', 'swr_audio_cgcr', 's')
+amps = '/soc@0/geniqup@ac0000/i2c@a8c000/speaker-amp@'
+for addr, side in (('40', 'L'), ('41', 'R')):
+    expect(amps + addr, 'sound-name-prefix', side, 's')
+    expect(amps + addr, 'cirrus,subsystem-id', 'sony-pdx215', 's')
+afe = aprs + '/service@4/dais'
+expect(afe + '/dai@93', 'qcom,sd-lines', '0')
+expect('/sound/speaker-playback-dai-link/cpu', 'sound-dai', get(afe, 'phandle') + ' 93')
 for name, port_id, codecs in (
+    ('speaker-playback', 0x93, [(amps + '40', 0), (amps + '41', 0)]),
     ('wcd-playback', 113, [('/audio-codec', 0), ('/soc@0/soundwire@3210000', 0),
                            ('/soc@0/codec@3200000', 0)]),
     ('wcd-capture', 114, [('/audio-codec', 1), ('/soc@0/soundwire@3230000', 0),

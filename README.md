@@ -24,7 +24,7 @@ at the exact commit. The builder applies patches in a separate worktree.
 | Command | Output or check |
 | --- | --- |
 | `make` | `out/standalone/build/arch/arm64/boot/Image.gz`, raw Image and `out/standalone/pdx215.dtb` |
-| `make check` | Revision, configuration duplicates, patch IDs, digests and application both ways |
+| `make check` | Source, configuration and patch checks plus host tests for watchdog discovery and audio drivers |
 | `make configure` | Kconfig and board checks without a full kernel build |
 | `make modules` | Kernel plus three signed early drivers |
 | `make bundle` | Verified kernel, DTB, early drivers, UAPI and nolibc headers in `out/bundle/` |
@@ -41,7 +41,8 @@ See [distribution integration](docs/distributions.md) for Debian, Fedora and
 postmarketOS packaging and the display handover. **Never flash Image.gz, a
 DTB or an RPM to a boot partition.** For the Fedora installer, boot image
 and dashboard use [PDX215](https://github.com/aapokaapo/PDX215).
-The phone port is experimental.
+The phone port is experimental. Wired audio and microphone capture use
+separate ALSA frontends. Internal speaker playback remains disabled.
 See the [hardware plan and test status](docs/hardware.md) for per-device limits.
 
 ## Contributing
