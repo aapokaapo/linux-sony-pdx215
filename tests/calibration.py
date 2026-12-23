@@ -1,4 +1,3 @@
-# SPDX-License-Identifier: GPL-2.0-only
 """Run PDX215 calibration through the pinned Cirrus XM transfer and startup code in RAM."""
 import os
 from pathlib import Path
@@ -76,7 +75,7 @@ struct wm_adsp {
 };
 struct cs35l41_private {
     struct wm_adsp dsp;
-    bool pdx_blocked;
+    bool pdx_blocked, pdx_requested;
     struct { int bst_type; } hw_cfg;
     __be32 calibration[3];
     int dsp_owner;
@@ -94,13 +93,17 @@ struct snd_soc_dapm_context {
 };
 struct snd_soc_component { struct cs35l41_private amp; struct snd_soc_dapm_context pins; };
 struct snd_kcontrol { struct snd_soc_component component; };
-struct snd_ctl_elem_value { struct { struct { unsigned char data[12]; } bytes; } value; };
+struct snd_ctl_elem_value { union { struct { unsigned char data[12]; } bytes;
+    struct { long value[1]; } integer; } value; };
+#define WRITE_ONCE(x,v) ((x)=(v))
+#define SOC_SINGLE_BOOL_EXT(text,unused,read,write) {.name=text,.get=read,.put=write}
 struct snd_ctl_elem_info { unsigned type, count; };
 struct snd_kcontrol_new {
     unsigned iface, access;
     const char *name;
     int (*info)(struct snd_kcontrol *, struct snd_ctl_elem_info *);
     int (*put)(struct snd_kcontrol *, struct snd_ctl_elem_value *);
+    int (*get)(struct snd_kcontrol *, struct snd_ctl_elem_value *);
 };
 #define snd_kcontrol_chip(k) (&(k)->component)
 #define snd_soc_component_get_drvdata(c) (&(c)->amp)
@@ -132,7 +135,9 @@ static int snd_soc_dapm_disable_pin(struct snd_soc_dapm_context *pins, const cha
 static int snd_soc_add_component_controls(struct snd_soc_component *c,
                                           const struct snd_kcontrol_new *ctl, int n)
 {
-    assert(n == 1 && c->pins.disconnected && !strcmp(ctl->name, "DSP1 Calibration"));
+    assert(n == 1 && c->pins.disconnected);
+    if (!strcmp(ctl->name,"Protected Speaker Switch")) return 0;
+    assert(!strcmp(ctl->name, "DSP1 Calibration"));
     c->pins.registered = true;
     return 0;
 }
@@ -280,6 +285,21 @@ int main(void)
     struct ops ops = {.region_to_reg=cs_dsp_halo_region_to_reg, .pre_run = wm_adsp_pre_run, .start_core = start};
     struct snd_ctl_elem_info info;
     const struct snd_kcontrol_new *cal = &cs35l41_cal_control;
+    const struct snd_kcontrol_new *sw = &cs35l41_speaker_control;
+    struct snd_ctl_elem_value request={0};
+    assert(!sw->get(channels,&request) && !request.value.integer.value[0]);
+    request.value.integer.value[0]=2;
+    assert(sw->put(channels,&request)==-EINVAL);
+    request.value.integer.value[0]=1;
+    channels->component.amp.dsp_owner=CS35L41_DSP_PLAYBACK;
+    assert(sw->put(channels,&request)==-EBUSY);
+    channels->component.amp.dsp_owner=CS35L41_DSP_IDLE;
+    assert(sw->put(channels,&request)==1 && !sw->put(channels,&request));
+    channels->component.amp.pdx_blocked=true;
+    assert(sw->put(channels,&request)==-EIO);
+    request.value.integer.value[0]=0;
+    assert(sw->put(channels,&request)==1 && !channels->component.amp.pdx_requested);
+    channels->component.amp.pdx_blocked=false;
     assert(cal->access == (SNDRV_CTL_ELEM_ACCESS_WRITE | SNDRV_CTL_ELEM_ACCESS_VOLATILE));
     assert(!cal->info(channels, &info) && info.count == 12 && info.type == SNDRV_CTL_ELEM_TYPE_BYTES);
     const char *names[] = {"CAL_R","CAL_STATUS","CAL_CHECKSUM"};
@@ -517,9 +537,9 @@ with tempfile.TemporaryDirectory() as tmp:
             function(cirrus, "static int cs_dsp_coeff_sync_controls("),
             function(wm, "static int wm_adsp_pre_run("),
             function(cirrus, "int cs_dsp_run("),
-            codec[codec.index("/* PDX215 protection"):codec.index("static void cs35l41_component_remove(")],
             "#define U32_MAX UINT32_MAX", mailbox, playback,
             codec[codec.index("enum cs35l41_dsp_owner {"):codec.index("static const struct snd_kcontrol_new pcm_source_mux")],
+            codec[codec.index("/* PDX215 protection"):codec.index("static void cs35l41_component_remove(")],
             codec[codec.index("static int cs35l41_halo_state("):codec.index("/* PDX215 protection runs")],
             # The powered pair and shutdown paths are exercised in protection.py.
             "static void cs35l41_pdx_detach(struct cs35l41_private *amp) {}",

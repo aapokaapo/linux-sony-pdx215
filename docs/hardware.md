@@ -57,7 +57,7 @@ address in the device tree.
 | NFC | SN1X0 at I2C15 address 0x28 using the generic NXP NCI transport with the Sony rising-edge IRQ | Confirm CORE_RESET, CORE_INIT and tag reads. No secure element, payment support or firmware update procedure. |
 | USB-C DisplayPort | MSM DP, QMP combo PHY, GPIO SBU mux and DP Alt Mode, initially two lanes | Monitor hotplug, AUX readout, native modes and USB 3 traffic. DP audio has no sound-card route yet. |
 | Wired audio | WCD938x headphone playback on MultiMedia1, headset and internal microphone capture on MultiMedia2 | Tested wired stereo channel order and capture on an XQ-BC52 development build. Use a matching ALSA UCM profile. |
-| Internal speakers | Senary MI2S and two CS35L41 codecs with shared fault handling | **Playback disabled.** Only brief diagnostic tests have run. The public build keeps the outputs isolated. |
+| Internal speakers | Senary MI2S and two CS35L41 codecs with shared fault handling | Experimental low-level stereo verified on a provisioned XQ-BC52. Both outputs default to off. |
 | Torch and flash | PM8350C channels 1 and 4, off at startup, 100 mA total torch, 200 mA total flash, 100 ms maximum pulse | Verify at minimum brightness first, then test timeout, shutdown and thermal behavior. No synchronized camera strobe. |
 | Touch | Explicit post-boot AC3792 client with 10 ms input polling while open, ten slots and a bounded 64-record FIFO read | Confirm multitouch, release, wake, latency and power use before changing the boot default. |
 | Camera clocks | SM8350 CAMCC with its MMCX/MX votes, clocks, resets and power domains | Check clock provider probe. There are no camera capture nodes. |
@@ -74,11 +74,15 @@ The speaker path requires matching left and right protection firmware,
 tuning and the individual handset's calibration. These inputs are absent
 from the repository. The driver checks DSP state, thermal and excursion
 events, locks mixer settings during playback and reports protection
-failures to ALSA. The digital mute and output interlock remain in place.
-Short tests on a development build showed that current monitor readings
-depend on output enable even at digital mute. Continuous power and
-temperature limits remain unvalidated. Do not copy calibration between
-phones or enable the speaker mixer as a substitute for a UCM route.
+failures to ALSA. Never reuse calibration from another handset.
+
+The two `Protected Speaker Switch` controls request playback while the
+pair is idle. Both must be enabled. Preparing a PCM stream leaves both
+outputs muted. The playback trigger verifies the two DSPs and receivers,
+enables both output stages at mute and reads them back before applying
+fixed −46 dB attenuation after the DSP. Analog gain stays at index zero.
+Pause, suspend, stop and teardown isolate both channels. The ordinary
+DAPM speaker pins stay disconnected by design.
 
 On PDX215, the driver unmasks the six protection sources handled by the
 CS35L41 interrupt handler, including the early temperature warning. The
@@ -96,8 +100,14 @@ after two idle runtime resumes returned `IRQ1_MASK1 = 0x7ffd7e3f` on both
 chips. Both protection DSPs ran through two four-second silent stereo
 streams at 48 kHz and returned to runtime suspend between streams.
 The physical outputs stayed disconnected. No hardware fault was induced.
-Interrupt delivery, DSP hibernation with firmware preloaded and sustained
-speaker output remain unverified.
+
+With the paired playback controls on a provisioned development handset,
+ordinary ALSA playback produced distinct 1.5 kHz and 1 kHz signals.
+The nearer microphones each detected their channel in 19 simultaneous
+and 39 sequential 20 ms windows. The muted control produced no matches.
+Both chips returned to runtime suspend after close. These short tests
+do not establish sound pressure, continuous power limits, physical fault
+delivery or DSP hibernation with preloaded firmware. Keep the gain cap.
 
 ## Hardware still missing
 

@@ -42,7 +42,8 @@ postmarketOS packaging and the display handover. **Never flash Image.gz, a
 DTB or an RPM to a boot partition.** For the Fedora installer, boot image
 and dashboard use [PDX215](https://github.com/aapokaapo/PDX215).
 The phone port is experimental. Wired audio and microphone capture use
-separate ALSA frontends. Internal speaker playback remains disabled.
+separate ALSA frontends. Experimental low-level stereo playback requires
+the Sony protection profiles and the handset's factory calibration.
 See the [hardware plan and test status](docs/hardware.md) for per-device limits.
 
 ## Contributing
