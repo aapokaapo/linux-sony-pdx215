@@ -105,9 +105,11 @@ requested level, reaches −6 dB relative to target after 2200 ms and
 reaches target after another 1000 ms. The right channel uses the
 requested level throughout. This follows the Sony speaker mixer's
 `acoustic-safety` settings and [1/8 dB steps](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/kernel-modules/cs35l41/sound/soc/codecs/cs35l41.c#L1087-L1189).
-The protection worker applies each request to the pair, checks both
-chips and releases at most one step per poll. A late poll can extend
-the ramp. A failure stops both outputs. Idle readback shows mute.
+The protection worker applies each request to the pair and checks both
+chips. If a second step is already due in the faster segment, the
+worker can apply it after verifying the first write. Each write releases
+1/8 dB of attenuation. Delays can extend the ramp. A failure stops both
+outputs. Idle readback shows mute.
 
 The paired path powers the five monitor ADCs used by the Sony DSP1
 route. The temperature input on DSP RX7 needs TEMPMON enabled in
@@ -117,8 +119,8 @@ the whole register during preparation and playback. The
 unexpected output enable. A working chip temperature input alone
 cannot establish speaker coil temperature or a safe gain increase.
 
-The PDX215 guard reads both chips directly before output and every
-step during the ramp, then at 100 ms intervals. It requires the [Sony PDX215 overlay](https://github.com/sonyxperiadev/kernel-sony-msm-5.4-common/blob/bc2e2f92a841dda3b62698264741b48001407203/dtbo-pdx215.img)
+The PDX215 guard reads both chips directly before output and on each
+poll during the ramp, then at 100 ms intervals. It requires the [Sony PDX215 overlay](https://github.com/sonyxperiadev/kernel-sony-msm-5.4-common/blob/bc2e2f92a841dda3b62698264741b48001407203/dtbo-pdx215.img)
 boost FET peak of 4000 mA (IPK field 0x40) and the [Sony driver defaults](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/kernel-modules/cs35l41/sound/soc/codecs/cs35l41-tables.c#L63-L94)
 for DTEMP_WARN_THLD (2) and OVERTEMP_CFG (1). The [binding](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/kernel-modules/cs35l41/Documentation/devicetree/bindings/sound/cs35l41.txt#L71-L80)
 maps 2 to a 125 °C amplifier die warning. A mismatch or read error
