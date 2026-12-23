@@ -65,7 +65,7 @@ static int write_reg(unsigned reg, unsigned value) {
         return 0;
     }
     assert(active && reads == 8 && reg == CS35L41_IRQ1_STATUS1);
-    assert(value == (fault & ~CS35L41_PDN_DONE_MASK));
+    assert(value == (fault & ~(CS35L41_PDN_DONE_MASK | CS35L41_PUP_DONE_MASK)));
     writes++;
     return fail == 9 ? -EIO : 0;
 }
@@ -90,23 +90,32 @@ int main(void) {
             assert(errors == (fail < 9 || (fixed && fail == 9)));
         }
     }
-    unsigned count = 0;
-    for (unsigned bit = 1; bit; bit <<= 1) {
-        if (!(bit & CS35L41_PDX_FAULTS)) continue;
-        count++;
-        fault = bit;
-        chip.pdx_blocked = false;
-        mask = ~0U;
-        reads = writes = 0;
-        assert(cs35l41_irq(1, &chip) == IRQ_NONE && !chip.pdx_blocked && !writes);
-        assert(!cs35l41_set_irq_masks(&chip));
-        reads = 0;
-        assert(cs35l41_irq(1, &chip) == IRQ_HANDLED && chip.pdx_blocked && writes == 1);
-        reads = fault = 0;
-        assert(cs35l41_irq(1, &chip) == IRQ_NONE && chip.pdx_blocked && writes == 1);
+    /* Use the independent HDA bit definitions and the measured handset mask.
+     * Power transition completions belong to the polling path, never the IRQ. */
+    const unsigned sources[] = {CS35L41_BST_OVP_ERR_MASK, CS35L41_BST_DCM_UVP_ERR_MASK,
+        CS35L41_BST_SHORT_ERR_MASK, CS35L41_TEMP_WARN_MASK, CS35L41_TEMP_ERR_MASK,
+        CS35L41_AMP_SHORT_ERR_MASK};
+    for (unsigned subset = 0; subset < BIT(ARRAY_SIZE(sources)); subset++) {
+        unsigned bits = 0;
+        for (unsigned i = 0; i < ARRAY_SIZE(sources); i++)
+            if (subset & BIT(i)) bits |= sources[i];
+        for (unsigned completion = 0; completion < 4; completion++) {
+            fault = bits | (completion & 1 ? CS35L41_PUP_DONE_MASK : 0)
+                         | (completion & 2 ? CS35L41_PDN_DONE_MASK : 0);
+            chip.pdx_blocked = false;
+            mask = ~0U;
+            reads = writes = puts_pm = releases = errors = 0;
+            assert(cs35l41_irq(1, &chip) == IRQ_NONE && !chip.pdx_blocked && !writes);
+            assert(!cs35l41_set_irq_masks(&chip) && mask == 0x7ffd7e3fU);
+            reads = 0;
+            assert(cs35l41_irq(1, &chip) == (bits ? IRQ_HANDLED : IRQ_NONE));
+            assert(chip.pdx_blocked == !!bits && writes == !!bits);
+            reads = fault = 0;
+            assert(cs35l41_irq(1, &chip) == IRQ_NONE && chip.pdx_blocked == !!bits);
+            assert(writes == !!bits && !releases && !errors && puts_pm == 3 && !active);
+        }
     }
-    assert(count == 6);
-    puts("CS35L41 shared IRQ: PM, eight read failures, ack, masks and fault latching OK");
+    puts("CS35L41 shared IRQ: PM, eight read failures, ack and 256 fault/completion cases OK");
 }
 """
 
@@ -130,7 +139,8 @@ with tempfile.TemporaryDirectory() as tmp:
     start = code.index("static int cs35l41_set_irq_masks(")
     handler += code[start:code.index("\n}", start) + 2]
     macros = [line for line in header.splitlines() if line.startswith("#define CS35L41_")
-              and line.split()[1] in handler + stub + exercise]
+              and (line.split()[1] in handler + stub + exercise
+                   or line.split()[1].removesuffix("_SHIFT") + "_MASK" in exercise)]
     binary = tree / "irq"
     subprocess.run([os.environ.get("CC", "cc"), "-std=c11", "-Wall", "-Werror",
                     "-x", "c", "-", "-o", binary],

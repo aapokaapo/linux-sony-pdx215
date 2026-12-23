@@ -87,7 +87,17 @@ snapshot blocks the affected codec even if the driver cannot identify the
 source on the shared line. A blocked codec requires a fresh probe. Check
 the kernel log for the original error before attempting playback again.
 The [IRQ test](../tests/speaker_irq.py) simulates failed reads and fault
-acknowledgments. It cannot verify the physical interrupt line.
+acknowledgments. It checks all 64 fault combinations with all four
+combinations of power-up and power-down completion bits. The handler
+must leave those completion bits for the power transition code.
+
+On an XQ-BC52 development kernel with the same codec patch, direct reads
+after two idle runtime resumes returned `IRQ1_MASK1 = 0x7ffd7e3f` on both
+chips. Both protection DSPs ran through two four-second silent stereo
+streams at 48 kHz and returned to runtime suspend between streams.
+The physical outputs stayed disconnected. No hardware fault was induced.
+Interrupt delivery, DSP hibernation with firmware preloaded and sustained
+speaker output remain unverified.
 
 ## Hardware still missing
 
