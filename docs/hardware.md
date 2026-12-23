@@ -107,6 +107,14 @@ the whole register during preparation and playback. The
 unexpected output enable. A working chip temperature input alone
 cannot establish speaker coil temperature or a safe gain increase.
 
+The PDX215 guard reads both chips directly before output and every
+100 ms during playback. It requires the [Sony PDX215 overlay](https://github.com/sonyxperiadev/kernel-sony-msm-5.4-common/blob/bc2e2f92a841dda3b62698264741b48001407203/dtbo-pdx215.img)
+boost FET peak of 4000 mA (IPK field 0x40) and the [Sony driver defaults](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/kernel-modules/cs35l41/sound/soc/codecs/cs35l41-tables.c#L63-L94)
+for DTEMP_WARN_THLD (2) and OVERTEMP_CFG (1). The [binding](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/kernel-modules/cs35l41/Documentation/devicetree/bindings/sound/cs35l41.txt#L71-L80)
+maps 2 to a 125 °C amplifier die warning. A mismatch or read error
+blocks both outputs. Existing boost setup and chip defaults supply
+these settings. The guard leaves the channel-specific DSP tuning intact.
+
 On PDX215, the driver unmasks the six protection sources handled by the
 CS35L41 interrupt handler, including the early temperature warning. The
 stereo monitor reads the mask back from hardware. An incomplete interrupt
