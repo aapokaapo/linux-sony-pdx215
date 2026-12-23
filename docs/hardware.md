@@ -62,6 +62,14 @@ address in the device tree.
 | Touch | Explicit post-boot AC3792 client with 10 ms input polling while open, ten slots and a bounded 64-record FIFO read | Confirm multitouch, release, wake, latency and power use before changing the boot default. |
 | Camera clocks | SM8350 CAMCC with its MMCX/MX votes, clocks, resets and power domains | Check clock provider probe. There are no camera capture nodes. |
 
+## Panel brightness
+
+The retained ANA6707 panel exposes levels 1–2047 in normal mode. Sony
+specifies 2047 as the panel brightness limit and provides separate high
+brightness mode commands. The driver leaves that mode alone. Userspace
+should read `max_brightness` rather than infer the range from the 12-bit
+DCS payload. Use display blanking to switch the screen off.
+
 ## Audio integration
 
 The [audio patches](../patches/sound/) provide SoundWire reset and port
@@ -80,9 +88,16 @@ The two `Protected Speaker Switch` controls request playback while the
 pair is idle. Both must be enabled. Preparing a PCM stream leaves both
 outputs muted. The playback trigger verifies the two DSPs and receivers,
 enables both output stages at mute and reads them back before applying
-fixed −46 dB attenuation after the DSP. Analog gain stays at index zero.
+the requested digital attenuation. Analog gain stays at index zero.
 Pause, suspend, stop and teardown isolate both channels. The ordinary
 DAPM speaker pins stay disconnected by design.
+
+The shared ALSA control `Protected Speaker Playback Volume` ranges from
+0 (digital mute) to 20 (−46 dB). Each step from 1 to 20 adds 2 dB.
+The default is 20, matching the previous fixed limit. A mixer write
+only changes the requested index. START and the 100 ms protection poll
+apply one snapshot to both chips and verify each readback. A failure
+stops the pair. While idle the raw volume controls still show mute.
 
 The paired path powers the five monitor ADCs used by the Sony DSP1
 route. The temperature input on DSP RX7 needs TEMPMON enabled in

@@ -24,7 +24,7 @@ diff --git a/drivers/gpu/drm/panel/panel-pdx215.c b/drivers/gpu/drm/panel/panel-
 new file mode 100644
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-pdx215.c
-@@ -0,0 +1,335 @@
+@@ -0,0 +1,338 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* PDX215 panel 1, retained bootloader state only. No reset or rail control. */
 +#include <linux/backlight.h>
@@ -43,6 +43,9 @@ new file mode 100644
 +static bool compare_wake;
 +module_param(compare_wake, bool, 0600);
 +MODULE_PARM_DESC(compare_wake, "Compare one additional status read after the next display-on");
++
++/* Sony normal brightness limit. The upper DCS range needs separate HBM control. */
++#define PDX_NORMAL_MAX 2047
 +
 +struct pdx_panel {
 +	struct drm_panel panel;
@@ -129,7 +132,7 @@ new file mode 100644
 +					data, sizeof(data));
 +		if (ret == sizeof(data)) {
 +			ret = (data[0] << 8) | data[1];
-+			if (ret > 4095)
++			if (ret > PDX_NORMAL_MAX)
 +				ret = -ERANGE;
 +		} else if (ret >= 0) {
 +			ret = -EIO;
@@ -145,7 +148,7 @@ new file mode 100644
 +	int value = bd->props.brightness;
 +	int ret = 0;
 +
-+	if (value < 1 || value > 4095)
++	if (value < 1 || value > PDX_NORMAL_MAX)
 +		return -EINVAL;
 +
 +	mutex_lock(&ctx->bl_lock);
@@ -281,7 +284,7 @@ new file mode 100644
 +	struct backlight_device *bl;
 +	const struct backlight_properties props = {
 +		.type = BACKLIGHT_RAW,
-+		.max_brightness = 4095,
++		.max_brightness = PDX_NORMAL_MAX,
 +		.brightness = 1024,
 +	};
 +	struct mipi_dsi_host *host;

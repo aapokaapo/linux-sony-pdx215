@@ -76,6 +76,7 @@ struct wm_adsp {
 struct cs35l41_private {
     struct wm_adsp dsp;
     bool pdx_blocked, pdx_requested;
+    unsigned pdx_volume;
     struct { int bst_type; } hw_cfg;
     __be32 calibration[3];
     int dsp_owner;
@@ -91,15 +92,24 @@ struct snd_soc_dapm_context {
     bool disconnected, registered;
     const struct snd_soc_dapm_widget *amp;
 };
-struct snd_soc_component { struct cs35l41_private amp; struct snd_soc_dapm_context pins; };
+struct snd_soc_component {
+    struct cs35l41_private amp;
+    struct snd_soc_dapm_context pins;
+    const char *name_prefix;
+    struct fake_card { int snd_card; } *card;
+};
 struct snd_kcontrol { struct snd_soc_component component; };
 struct snd_ctl_elem_value { union { struct { unsigned char data[12]; } bytes;
     struct { long value[1]; } integer; } value; };
 #define WRITE_ONCE(x,v) ((x)=(v))
 #define SOC_SINGLE_BOOL_EXT(text,unused,read,write) {.name=text,.get=read,.put=write}
+#define DECLARE_TLV_DB_SCALE(name,base,step,mute) int name[] = {base,step,mute}
+#define SOC_SINGLE_EXT_TLV(text,reg,shift,max,invert,read,write,scale) \
+    {.name=text,.get=read,.put=write,.tlv=scale,.limit=max}
 struct snd_ctl_elem_info { unsigned type, count; };
 struct snd_kcontrol_new {
-    unsigned iface, access;
+    unsigned iface, access, limit;
+    const int *tlv;
     const char *name;
     int (*info)(struct snd_kcontrol *, struct snd_ctl_elem_info *);
     int (*put)(struct snd_kcontrol *, struct snd_ctl_elem_value *);
@@ -131,6 +141,15 @@ static int snd_soc_dapm_disable_pin(struct snd_soc_dapm_context *pins, const cha
     assert(!strcmp(pin, "SPK"));
     pins->disconnected = !pin_error;
     return pin_error;
+}
+#define snd_ctl_new1(control,component) (control)
+static unsigned stereo_controls;
+static int snd_ctl_add(int card, const struct snd_kcontrol_new *ctl)
+{
+    assert(!strcmp(ctl->name, "Protected Speaker Playback Volume"));
+    assert(ctl->limit == 20 && ctl->tlv[0] == -8600 && ctl->tlv[1] == 200 && ctl->tlv[2]);
+    stereo_controls++;
+    return 0;
 }
 static int snd_soc_add_component_controls(struct snd_soc_component *c,
                                           const struct snd_kcontrol_new *ctl, int n)
@@ -307,6 +326,9 @@ int main(void)
     struct snd_ctl_elem_value good[] = {record(0x1234,1,0x1235), record(0xffff,1,0x10000)};
     for (int side=0; side<2; side++) {
         struct snd_kcontrol *k = &channels[side];
+        struct fake_card card = {0};
+        k->component.card = &card;
+        k->component.name_prefix = side ? "R" : "L";
         struct wm_adsp *wm = &k->component.amp.dsp;
         struct cs_dsp *d = &wm->cs_dsp;
         struct cs_dsp_coeff_ctl *c = controls[side];
@@ -327,6 +349,28 @@ int main(void)
         assert(!k->component.pins.registered);
         pin_error = 0;
         assert(!cs35l41_component_probe(&k->component) && k->component.pins.registered);
+        assert(stereo_controls == 1);
+        if (!side) {
+            const struct snd_kcontrol_new *level = &cs35l41_stereo_control;
+            assert(!level->get(k,&request) && request.value.integer.value[0] == 20);
+            k->component.amp.dsp_owner = CS35L41_DSP_PLAYBACK;
+            for (int v=-1;v<=21;v++) {
+                request.value.integer.value[0] = v;
+                if (v<0 || v>20) {
+                    assert(level->put(k,&request)==-EINVAL);
+                    continue;
+                }
+                assert(level->put(k,&request)==1 && level->put(k,&request)==0);
+                assert(!level->get(k,&request) && request.value.integer.value[0]==v);
+            }
+            k->component.amp.pdx_blocked = true;
+            request.value.integer.value[0] = 10;
+            assert(level->put(k,&request)==-EIO);
+            request.value.integer.value[0] = 0;
+            assert(level->put(k,&request)==1);
+            k->component.amp.pdx_blocked = false;
+            k->component.amp.dsp_owner = CS35L41_DSP_IDLE;
+        }
         w = k->component.pins.amp;
         assert(w->reg == SND_SOC_NOPM && !w->event && !w->event_flags);
         wm->pre_run = cs35l41_cal_pre_run;
@@ -384,6 +428,9 @@ int main(void)
     }
     for (int side=0; side<2; side++) {
         struct snd_kcontrol *k = &channels[side];
+        struct fake_card card = {0};
+        k->component.card = &card;
+        k->component.name_prefix = side ? "R" : "L";
         struct cs_dsp *d = &k->component.amp.dsp.cs_dsp;
         for (int f=1; f<=6; f++) {
             fail=f;
