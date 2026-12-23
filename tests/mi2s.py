@@ -408,6 +408,26 @@ static int snd_soc_dai_set_sysclk(struct snd_soc_dai *d, int id, unsigned freq, 
 """
 
 exercise = r"""
+static void check_feedback_power(void)
+{
+    struct regmap map = {0};
+    unsigned *power = &map.values[CS35L41_PWR_CTRL2/4];
+
+    /* Independent PWR_CTRL2 oracle: five monitor ADCs, internal boost, AMP_EN clear. */
+    writes=fail_at=0;
+    assert(!cs35l41_pdx_feedback(&map,true) && *power==0x3720);
+    for (unsigned bit=1;bit<=0x2000;bit<<=1) {
+        if (!(bit & 0x3701)) continue;
+        feedback_flip=bit;
+        assert(cs35l41_pdx_feedback(&map,true)==-EIO);
+    }
+    feedback_flip=0;
+    assert(!cs35l41_pdx_feedback(&map,false) && *power==0x20);
+    fail_at=writes+1;
+    assert(cs35l41_pdx_feedback(&map,true)==-EIO && *power==0x20);
+    writes=fail_at=0;
+    puts("CS35L41: five feedback ADCs, lost monitor bits and unexpected AMP_EN OK");
+}
 static void check_sources(void)
 {
     for (unsigned sony=0; sony<=1; sony++) {
@@ -543,6 +563,7 @@ static void check_slots(void)
 }
 int main(void)
 {
+    check_feedback_power();
     struct snd_soc_card links = {.links={{.dynamic=true},{.no_pcm=true},{0}}};
     xperia=false;
     sm8250_add_be_ops(&links);
@@ -893,6 +914,17 @@ with tempfile.TemporaryDirectory() as tmp:
         extract(machine, "static int sm8250_snd_hw_params("),
         extract(machine, "static void sm8250_snd_shutdown("),
         extract(machine, "static void sm8250_add_be_ops("),
+        extract((tree / "sound/soc/codecs/cs35l41.h").read_text(),
+                "#define CS35L41_PDX_FEEDBACK", "#define CS35L41_PDX_MBOX_REPLY"),
+        extract(codec, "#define CS35L41_PDX_BOOST", "\n"),
+        """static unsigned feedback_flip;
+        static int regmap_read_bypassed(struct regmap *map, unsigned reg, u32 *val)
+        {
+            assert(reg == CS35L41_PWR_CTRL2);
+            *val = map->values[reg/4] ^ feedback_flip;
+            return 0;
+        }""",
+        extract(codec, "static int cs35l41_pdx_feedback("),
         exercise,
     ]
     binary = tree / "mi2s"

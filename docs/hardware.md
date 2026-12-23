@@ -84,6 +84,14 @@ fixed −46 dB attenuation after the DSP. Analog gain stays at index zero.
 Pause, suspend, stop and teardown isolate both channels. The ordinary
 DAPM speaker pins stay disconnected by design.
 
+The paired path powers the five monitor ADCs used by the Sony DSP1
+route. The temperature input on DSP RX7 needs TEMPMON enabled in
+PWR_CTRL2 alongside VMON, IMON, VPMON and VBSTMON. The driver checks
+the whole register during preparation and playback. The
+[MI2S tests](../tests/mi2s.py) exercise monitor readback and reject
+unexpected output enable. A working chip temperature input alone
+cannot establish speaker coil temperature or a safe gain increase.
+
 On PDX215, the driver unmasks the six protection sources handled by the
 CS35L41 interrupt handler, including the early temperature warning. The
 stereo monitor reads the mask back from hardware. An incomplete interrupt
