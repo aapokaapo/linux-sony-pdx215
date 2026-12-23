@@ -1,7 +1,10 @@
 diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
 --- a/drivers/gpu/drm/panel/Kconfig
 +++ b/drivers/gpu/drm/panel/Kconfig
-@@ -12,1 +12,10 @@
+@@ -9,6 +9,15 @@
+ menu "Display Panels"
+ 	depends on DRM && DRM_PANEL
+ 
 +config DRM_PANEL_SONY_PDX215
 +	tristate "Sony Xperia 1 III retained dual DSI panel"
 +	depends on OF && DRM_MIPI_DSI && BACKLIGHT_CLASS_DEVICE
@@ -12,6 +15,8 @@ diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
 +	  The panel must already be running when Linux takes control.
 +
  config DRM_PANEL_ABT_Y030XX067A
+ 	tristate "ABT Y030XX067A 320x480 LCD panel"
+ 	depends on OF && SPI
 diff --git a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
 --- a/drivers/gpu/drm/panel/Makefile
 +++ b/drivers/gpu/drm/panel/Makefile
@@ -24,7 +29,7 @@ diff --git a/drivers/gpu/drm/panel/panel-pdx215.c b/drivers/gpu/drm/panel/panel-
 new file mode 100644
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-pdx215.c
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,337 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* PDX215 panel 1, retained bootloader state only. No reset or rail control. */
 +#include <linux/backlight.h>
@@ -242,9 +247,8 @@ new file mode 100644
 +
 +	/* ANA6707 TE line zero experiment, LP broadcast via the bonded DSI1 link. */
 +	ret = mipi_dsi_dcs_set_tear_scanline(ctx->right, 0x0000);
-+	dev_info(&ctx->left->dev, "PDX076 TE scanline=0x0000 tx=%d\n", ret);
 +	if (ret < 0)
-+		return ret;
++		dev_warn(&ctx->left->dev, "Display on, TE scanline setup failed: %d\n", ret);
 +	mutex_lock(&ctx->bl_lock);
 +	ctx->lit = true;
 +	if (ctx->level) {

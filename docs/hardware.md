@@ -93,23 +93,26 @@ Pause, suspend, stop and teardown isolate both channels. The ordinary
 DAPM speaker pins stay disconnected by design.
 
 The shared ALSA control `Protected Speaker Playback Volume` ranges from
-0 (digital mute) to 43 (0 dB). Each step from 1 to 43 adds 2 dB.
-The default stays at 20 (−46 dB). The top matches the Sony XQ-BC52
-speaker path's digital index 817. The Android mixer also has separate
-analog and upstream controls. **Start at a low setting with the phone
-away from your ears.** The higher levels have no measured continuous
-power or sound pressure rating on this Linux path.
+0 (digital mute) to 20 (−46 dB). Levels 1 through 20 use 2 dB steps.
+The ceiling stays at the default pending validation of coil temperature,
+feedback and DSP limiting. The protection image supplies CAL_AMBIENT
+at XM offset 7. Both live words must match its initial value of 23.
+This is a calibration parameter. It does not measure coil temperature.
 
-On start, resume or unmute, the left channel starts 12 dB below the
-requested level, reaches −6 dB relative to target after 2200 ms and
-reaches target after another 1000 ms. The right channel uses the
-requested level throughout. This follows the Sony speaker mixer's
-`acoustic-safety` settings and [1/8 dB steps](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/kernel-modules/cs35l41/sound/soc/codecs/cs35l41.c#L1087-L1189).
+On start, resume or unmute both channels begin 12 dB below target,
+reach −6 dB relative to target after 2200 ms and reach the target
+after another 1000 ms. Both use the Sony left speaker's startup timing
+and [1/8 dB steps](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/kernel-modules/cs35l41/sound/soc/codecs/cs35l41.c#L1087-L1189).
 The protection worker applies each request to the pair and checks both
 chips. If a second step is already due in the faster segment, the
 worker can apply it after verifying the first write. Each write releases
 1/8 dB of attenuation. Delays can extend the ramp. A failure stops both
-outputs. Idle readback shows mute.
+outputs. Idle readback shows mute. Each live increase adds a second
+ramp that releases at most 1/8 dB per 20 ms after startup. A new
+target preserves the current gain or reduces it immediately.
+A hardware fault latches the affected chip, masks its interrupt sources
+before acknowledgement and requests immediate paired shutdown work.
+Workqueue scheduling and bus transfers still add latency.
 
 The paired path powers the five monitor ADCs used by the Sony DSP1
 route. The temperature input on DSP RX7 needs TEMPMON enabled in

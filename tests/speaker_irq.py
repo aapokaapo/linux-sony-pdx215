@@ -21,6 +21,11 @@ enum { IRQ_NONE, IRQ_HANDLED };
 enum { CS35L41_SHD_BOOST_PASS = 1, CS35L41_SHD_BOOST_ACTV };
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define BIT(n) (1U << (n))
+#define READ_ONCE(a) (a)
+#define DEFINE_MUTEX(n) int n
+#define mutex_lock(p) assert(!(*(p))++)
+#define mutex_unlock(p) assert((*(p))-- == 1)
+#define mod_delayed_work(q,w,d) (*(w) = (d))
 #define WRITE_ONCE(a,b) ((a) = (b))
 #define dev_crit_ratelimited(...) ((void)0)
 #define dev_err_ratelimited(...) (++errors)
@@ -30,6 +35,7 @@ struct cs35l41_private {
     struct { bool fixed_firmware; } dsp;
     struct { int bst_type; } hw_cfg;
     bool pdx_blocked;
+    unsigned *pdx_urgent;
 };
 static unsigned fail, reads, writes, puts_pm, releases, errors, fault, mask;
 static bool active;
@@ -60,10 +66,11 @@ static int read_reg(unsigned reg, unsigned *out) {
 }
 static int write_reg(unsigned reg, unsigned value) {
     if (reg == CS35L41_IRQ1_MASK1) {
-        assert(!active);
+        assert(!active || value == ~0U);
         mask = value;
         return 0;
     }
+    assert(mask == ~0U);
     assert(active && reads == 8 && reg == CS35L41_IRQ1_STATUS1);
     assert(value == (fault & ~(CS35L41_PDN_DONE_MASK | CS35L41_PUP_DONE_MASK)));
     writes++;
@@ -78,8 +85,8 @@ int main(void) {
         chip.dsp.fixed_firmware = fixed;
         for (fail = 0; fail <= 10; fail++) {
             fault = CS35L41_TEMP_ERR | CS35L41_PDN_DONE_MASK;
-            assert(!cs35l41_set_irq_masks(&chip));
             chip.pdx_blocked = false;
+            assert(!cs35l41_set_irq_masks(&chip));
             reads = writes = puts_pm = releases = errors = 0;
             int rc = cs35l41_irq(1, &chip);
             assert(rc == (fail < 9 ? IRQ_NONE : IRQ_HANDLED));
@@ -103,6 +110,8 @@ int main(void) {
             fault = bits | (completion & 1 ? CS35L41_PUP_DONE_MASK : 0)
                          | (completion & 2 ? CS35L41_PDN_DONE_MASK : 0);
             chip.pdx_blocked = false;
+            unsigned delay = 100;
+            chip.pdx_urgent = &delay;
             mask = ~0U;
             reads = writes = puts_pm = releases = errors = 0;
             assert(cs35l41_irq(1, &chip) == IRQ_NONE && !chip.pdx_blocked && !writes);
@@ -110,7 +119,11 @@ int main(void) {
             reads = 0;
             assert(cs35l41_irq(1, &chip) == (bits ? IRQ_HANDLED : IRQ_NONE));
             assert(chip.pdx_blocked == !!bits && writes == !!bits);
-            reads = fault = 0;
+            if (bits) {
+                assert(mask == ~0U && !delay);
+                assert(!cs35l41_set_irq_masks(&chip) && mask == ~0U);
+            }
+            reads = 0; /* Assert the same physical fault again. */
             assert(cs35l41_irq(1, &chip) == IRQ_NONE && chip.pdx_blocked == !!bits);
             assert(writes == !!bits && !releases && !errors && puts_pm == 3 && !active);
         }

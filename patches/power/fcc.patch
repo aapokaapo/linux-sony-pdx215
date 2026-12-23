@@ -1,10 +1,7 @@
 diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
 --- a/drivers/power/supply/qcom_battmgr.c
 +++ b/drivers/power/supply/qcom_battmgr.c
-@@ -5,9 +5,10 @@
-  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
-  */
- #include <linux/auxiliary_bus.h>
+@@ -8,6 +8,7 @@
  #include <linux/module.h>
  #include <linux/mutex.h>
  #include <linux/nvmem-consumer.h>
@@ -12,7 +9,7 @@ diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_bat
  #include <linux/of_device.h>
  #include <linux/power_supply.h>
  #include <linux/property.h>
-@@ -311,6 +312,31 @@
+@@ -311,6 +312,30 @@
  };
  
  struct qcom_battmgr {
@@ -37,14 +34,13 @@ diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_bat
 +	u32 fcc_cache;
 +	struct completion limit_done;
 +	atomic_t limit_pending;
-+	bool limit_blocked;
 +	u64 limit_next_ns;
 +	u32 limit_value;
 +	int limit_error;
  	struct device *dev;
  	struct pmic_glink_client *client;
  
-@@ -1528,6 +1554,22 @@
+@@ -1528,6 +1553,22 @@
  	case BATTMGR_BAT_PROPERTY_GET:
  		property = le32_to_cpu(resp->intval.property);
  
@@ -67,7 +63,8 @@ diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_bat
  		if (battmgr->variant == QCOM_BATTMGR_TAOYAO &&
  		    property < ARRAY_SIZE(taoyao_to_canonical))
  			property = taoyao_to_canonical[property];
-@@ -1712,8 +1754,28 @@
+@@ -1711,9 +1752,29 @@
+ 		}
  		break;
  	case BATTMGR_REQUEST_NOTIFICATION:
 +		battmgr->error = 0;
@@ -96,7 +93,7 @@ diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_bat
  		break;
  	default:
  		dev_warn(battmgr->dev, "unknown message %#x\n", opcode);
-@@ -1793,6 +1855,458 @@
+@@ -1793,6 +1854,459 @@
  
  static char *qcom_battmgr_battery[] = { "battery" };
  
@@ -234,7 +231,9 @@ diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_bat
 +	ret = pmic_glink_send(b->client, &req, sizeof(req));
 +	if (!ret && !wait_for_completion_timeout(&b->limit_done, HZ))
 +		ret = -ETIMEDOUT;
-+	atomic_set(&b->limit_pending, 0);
++	/* A racing RX that claimed this request must finish before reuse. */
++	if (ret && atomic_cmpxchg(&b->limit_pending, id, 0) != id)
++		wait_for_completion(&b->limit_done);
 +	if (ret)
 +		return ret;
 +	if (epoch != atomic_read(&b->fcc_epoch) || !READ_ONCE(b->service_up))
@@ -382,18 +381,16 @@ diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_bat
 +	int ret;
 +
 +	guard(mutex)(&b->lock);
-+	if (b->limit_blocked)
-+		return -EIO;
 +	if (ktime_get_boottime_ns() < b->limit_next_ns)
 +		return -EAGAIN;
-+	b->limit_blocked = true;
++	b->limits_expire = 0;
 +	ret = pdx_limit_get(b, BATT_CHG_CTRL_LIM_MAX, epoch, &maximum);
 +	if (!ret)
 +		ret = pdx_limit_get(b, BATT_CHG_CTRL_LIM, epoch, &limit);
++	/* Delay retries of read-only properties, including after a timeout. */
++	b->limit_next_ns = ktime_get_boottime_ns() + 10ULL * NSEC_PER_SEC;
 +	if (ret)
 +		return ret;
-+	b->limit_next_ns = ktime_get_boottime_ns() + 10ULL * NSEC_PER_SEC;
-+	b->limit_blocked = false;
 +	if (maximum < 50000 || maximum > 3050000 || limit > maximum)
 +		return -ERANGE;
 +	b->care_limit = limit;
@@ -415,6 +412,7 @@ diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_bat
 +	if (epoch != b->care_epoch) {
 +		b->policy_stamp = 0;
 +		b->care_epoch = epoch;
++		b->limit_next_ns = 0;
 +		b->care_sent = -1;
 +		b->care_max = 0;
 +		b->care_verified = false;

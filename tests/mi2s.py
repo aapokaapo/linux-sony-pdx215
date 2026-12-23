@@ -47,6 +47,7 @@ struct cs35l41_private {
     struct regmap *regmap;
     struct cs35l41_hw_cfg hw_cfg;
     struct wm_adsp dsp;
+    bool pdx_blocked;
 };
 struct snd_soc_component { const char *name_prefix; struct cs35l41_private chip; };
 struct snd_soc_dai {
@@ -899,7 +900,7 @@ with tempfile.TemporaryDirectory() as tmp:
         extract(codec, "static int cs35l41_set_channel_map("),
         extract(codec, "struct cs35l41_global_fs_config", "static int cs35l41_set_pdata"),
         extract(codec, "static int cs35l41_set_pdata("),
-        extract(codec, "#define CS35L41_PDX_FAULTS", "/* Do not release hardware"),
+        extract(codec, "#define CS35L41_PDX_FAULTS", "/* The threaded IRQ may wake"),
         extract(codec, "static int cs35l41_set_irq_masks("),
         "#define soc_dai_ret(dai, ret) (ret)",
         "struct ops { int (*set_bclk_ratio)(struct snd_soc_dai *, unsigned); };",

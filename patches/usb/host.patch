@@ -1,16 +1,20 @@
 diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
 --- a/drivers/usb/dwc3/core.c
 +++ b/drivers/usb/dwc3/core.c
-@@ -170,7 +170,7 @@
+@@ -170,9 +170,11 @@
  	u32 reg;
  	u32 desired_dr_role;
  	enum usb_role requested_role;
 -	bool notify_glue;
 +	bool notify_glue, pdx_role;
++	unsigned int retries = 0;
  	int i;
  
++retry:
  	mutex_lock(&dwc->mutex);
-@@ -181,7 +181,22 @@
+ 	spin_lock_irqsave(&dwc->lock, flags);
+ 	desired_dr_role = dwc->desired_dr_role;
+@@ -181,7 +183,34 @@
  	dwc->requested_role_pending = false;
  	spin_unlock_irqrestore(&dwc->lock, flags);
  
@@ -25,7 +29,19 @@ diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
 +
 +	ret = pm_runtime_resume_and_get(dwc->dev);
 +	if (ret < 0) {
-+		dev_err(dwc->dev, "role resume failed: %d\n", ret);
++		if (pdx_role) {
++			/* Preserve the notification unless a newer request superseded it. */
++			spin_lock_irqsave(&dwc->lock, flags);
++			if (!dwc->requested_role_pending && dwc->desired_dr_role == desired_dr_role)
++				dwc->requested_role_pending = true;
++			spin_unlock_irqrestore(&dwc->lock, flags);
++			if (retries++ < 3) {
++				mutex_unlock(&dwc->mutex);
++				msleep(100);
++				goto retry;
++			}
++		}
++		dev_err_ratelimited(dwc->dev, "role resume failed: %d\n", ret);
 +		goto unlock;
 +	}
 +
@@ -34,7 +50,7 @@ diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
  
  	if (notify_glue)
  		dwc3_pre_set_role(dwc, requested_role);
-@@ -291,7 +306,16 @@
+@@ -291,7 +320,16 @@
  	}
  
  out:
@@ -51,7 +67,7 @@ diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
  	mutex_unlock(&dwc->mutex);
  }
  
-@@ -2214,8 +2238,46 @@
+@@ -2214,9 +2252,47 @@
  	union power_supply_propval val = {0};
  	int ret;
  
@@ -82,7 +98,7 @@ diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
 +		val.intval = 1000 * dwc->current_limit;
 +	}
  	ret = power_supply_set_property(dwc->usb_psy, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &val);
-+
+ 
 +	if (of_machine_is_compatible("sony,pdx215-generic")) {
 +		int requested = val.intval;
 +
@@ -96,10 +112,11 @@ diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
 +					     requested, val.intval);
 +		return;
 +	}
- 
++
  	if (ret < 0)
  		dev_dbg(dwc->dev, "Error (%d) setting vbus draw (%d mA)\n",
-@@ -2269,8 +2331,12 @@
+ 			ret, dwc->current_limit);
+@@ -2269,8 +2345,12 @@
  	int ret;
  
  	ret = device_property_read_string(dwc->dev, "usb-psy-name", &dwc->usb_psy_name);
