@@ -147,7 +147,7 @@ static unsigned stereo_controls;
 static int snd_ctl_add(int card, const struct snd_kcontrol_new *ctl)
 {
     assert(!strcmp(ctl->name, "Protected Speaker Playback Volume"));
-    assert(ctl->limit == 20 && ctl->tlv[0] == -8600 && ctl->tlv[1] == 200 && ctl->tlv[2]);
+    assert(ctl->limit == 43 && ctl->tlv[0] == -8600 && ctl->tlv[1] == 200 && ctl->tlv[2]);
     stereo_controls++;
     return 0;
 }
@@ -354,9 +354,9 @@ int main(void)
             const struct snd_kcontrol_new *level = &cs35l41_stereo_control;
             assert(!level->get(k,&request) && request.value.integer.value[0] == 20);
             k->component.amp.dsp_owner = CS35L41_DSP_PLAYBACK;
-            for (int v=-1;v<=21;v++) {
+            for (int v=-1;v<=44;v++) {
                 request.value.integer.value[0] = v;
-                if (v<0 || v>20) {
+                if (v<0 || v>43) {
                     assert(level->put(k,&request)==-EINVAL);
                     continue;
                 }

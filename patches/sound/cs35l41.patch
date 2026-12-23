@@ -504,7 +504,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  
  	return 0;
  }
-@@ -925,11 +1093,250 @@
+@@ -925,11 +1093,254 @@
  	SND_SOC_DAPM_SUPPLY("VSPK", CS35L41_GPIO1_CTRL1, CS35L41_GPIO_LVL_SHIFT, 0, NULL, 0),
  };
  
@@ -672,6 +672,9 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +	return ret;
 +}
 +
++/* The Sony mixer uses raw PCM index 817 (0 dB) on both channels. */
++#define CS35L41_PDX_UNITY 43
++
 +/* The left component owns the request. Only the paired PCM path does I/O. */
 +static int cs35l41_stereo_get(struct snd_kcontrol *kcontrol,
 +			       struct snd_ctl_elem_value *value)
@@ -690,7 +693,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +	struct cs35l41_private *amp = snd_soc_component_get_drvdata(component);
 +	long level = value->value.integer.value[0];
 +
-+	if (level < 0 || level > 20)
++	if (level < 0 || level > CS35L41_PDX_UNITY)
 +		return -EINVAL;
 +	if (level && READ_ONCE(amp->pdx_blocked))
 +		return -EIO;
@@ -700,10 +703,11 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +	return 1;
 +}
 +
-+/* Index zero is digital mute. Indices 1..20 span -84 to -46 dB. */
++/* Index zero is digital mute. Indices 1..43 span -84 to 0 dB. */
 +static const DECLARE_TLV_DB_SCALE(cs35l41_stereo_tlv, -8600, 200, 1);
 +static const struct snd_kcontrol_new cs35l41_stereo_control =
-+	SOC_SINGLE_EXT_TLV("Protected Speaker Playback Volume", SND_SOC_NOPM, 0, 20, 0,
++	SOC_SINGLE_EXT_TLV("Protected Speaker Playback Volume", SND_SOC_NOPM, 0,
++			   CS35L41_PDX_UNITY, 0,
 +			   cs35l41_stereo_get, cs35l41_stereo_put, cs35l41_stereo_tlv);
 +
 +static const struct snd_kcontrol_new cs35l41_speaker_control =
@@ -755,7 +759,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  
  	if (cs35l41->hw_cfg.bst_type == CS35L41_EXT_BOOST) {
  		ret = snd_soc_dapm_new_controls(dapm, cs35l41_ext_bst_widget,
-@@ -943,14 +1350,44 @@
+@@ -943,14 +1354,44 @@
  			return ret;
  	}
  
@@ -800,7 +804,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  }
  
  static const u64 cs35l41_selectable_formats =
-@@ -961,9 +1398,880 @@
+@@ -961,9 +1402,919 @@
  	SND_SOC_POSSIBLE_DAIFMT_IB_NF	|
  	SND_SOC_POSSIBLE_DAIFMT_IB_IF;
  
@@ -892,12 +896,15 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +
 +/* PDX215 protection runs muted throughout prepare. Output needs both switches. */
 +#define CS35L41_PDX_MUTE (BIT(15) | (CS35L41_AMP_PCM_VOL_MUTE << CS35L41_AMP_PCM_VOL_SHIFT))
-+/* Keep the high-pass filter enabled and attenuate after the DSP, even at full scale. */
-+static u32 cs35l41_pdx_level(unsigned int level)
++/* Keep the high-pass filter enabled. The signed 11-bit field wraps at unity. */
++static u32 cs35l41_pdx_level(unsigned int level, unsigned int attenuation)
 +{
-+	if (!level || level > 20)
++	u32 pcm;
++
++	if (!level || level > CS35L41_PDX_UNITY || attenuation > 96)
 +		return CS35L41_PDX_MUTE;
-+	return BIT(15) | ((2048 - (86 - 2 * level) * 8) << CS35L41_AMP_PCM_VOL_SHIFT);
++	pcm = 2048 - (CS35L41_PDX_UNITY - level) * 16 - attenuation;
++	return BIT(15) | ((pcm << CS35L41_AMP_PCM_VOL_SHIFT) & CS35L41_AMP_PCM_VOL_MASK);
 +}
 +
 +#define CS35L41_PDX_BOOST (CS35L41_BST_EN_DEFAULT << CS35L41_BST_EN_SHIFT)
@@ -916,7 +923,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +		{ CS35L41_OVERTEMP_CFG, ~0U, 1 },
 +		{ CS35L41_AMP_GAIN_CTRL, CS35L41_AMP_GAIN_PCM_MASK, 0 },
 +		{ CS35L41_AMP_DIG_VOL_CTRL, ~0U,
-+		  amp->pdx_output ? cs35l41_pdx_level(amp->pdx_applied) : CS35L41_PDX_MUTE },
++		  amp->pdx_output ? amp->pdx_applied : CS35L41_PDX_MUTE },
 +		{ CS35L41_SP_ENABLES, amp->pdx_output ? ~0U : ~CS35L41_ASP_RX1_EN_MASK,
 +		  amp->pdx_output ? CS35L41_ASP_RX1_EN_MASK : 0 },
 +		{ CS35L41_DAC_PCM1_SRC, ~0U, CS35L41_INPUT_DSP_TX1 },
@@ -1141,6 +1148,8 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +	struct snd_soc_pcm_runtime *be;
 +	struct cs35l41_private *amps[2];
 +	unsigned long expires;
++	unsigned long ramp_start;
++	unsigned int ramp_left; /* Eighths of a dB still to release on L. */
 +	bool armed;
 +	bool expired;
 +	bool reset_confirmed;
@@ -1268,7 +1277,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +		err = cs35l41_pdx_quiet(amps[i]->regmap, CS35L41_AMP_DIG_VOL_CTRL,
 +					CS35L41_AMP_PCM_VOL_MASK,
 +					CS35L41_PDX_MUTE & CS35L41_AMP_PCM_VOL_MASK,
-+					(amps[i]->pdx_output ? cs35l41_pdx_level(amps[i]->pdx_applied) :
++					(amps[i]->pdx_output ? amps[i]->pdx_applied :
 +					 CS35L41_PDX_MUTE) & CS35L41_AMP_PCM_VOL_MASK);
 +		amps[i]->pdx_output = false;
 +		if (err == -ENOTRECOVERABLE)
@@ -1365,8 +1374,22 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +	return cs35l41_pdx_stop_pair(monitor) ?: ret;
 +}
 +
++/* Sony acoustic-safety: -12 to -6 dB in 2200 ms, then to unity in 1000 ms. */
++static unsigned long cs35l41_pdx_next_step(struct cs35l41_pdx_monitor *monitor)
++{
++	unsigned int step = 97 - monitor->ramp_left;
++	unsigned int ms;
++
++	if (step <= 48)
++		ms = DIV_ROUND_UP(step * 2200, 48);
++	else
++		ms = 2200 + DIV_ROUND_UP((step - 48) * 1000, 48);
++	return monitor->ramp_start + msecs_to_jiffies(ms);
++}
++
 +static int cs35l41_pdx_schedule(struct cs35l41_pdx_monitor *monitor)
 +{
++	unsigned long delay = msecs_to_jiffies(100);
 +	int ret;
 +
 +	if (READ_ONCE(monitor->amps[0]->pdx_blocked) ||
@@ -1376,7 +1399,14 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +		ret = cs35l41_pdx_renew(monitor);
 +	if (ret)
 +		return cs35l41_pdx_stop_pair(monitor) ?: ret;
-+	schedule_delayed_work(&monitor->work, msecs_to_jiffies(100));
++	/* One worker owns ramp writes, fault checks and the shutdown deadline. */
++	if (monitor->amps[0]->pdx_output && monitor->ramp_left) {
++		unsigned long next = cs35l41_pdx_next_step(monitor);
++		unsigned long now = jiffies;
++
++		delay = time_after_eq(now, next) ? 1 : next - now;
++	}
++	schedule_delayed_work(&monitor->work, delay);
 +	return 0;
 +}
 +
@@ -1412,23 +1442,36 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +}
 +
 +/* Serialized with STOP by cancel_delayed_work_sync(). Snapshot once per pair. */
-+static int cs35l41_pdx_volume(struct cs35l41_private **amps)
++static int cs35l41_pdx_volume(struct cs35l41_pdx_monitor *monitor)
 +{
++	struct cs35l41_private **amps = monitor->amps;
 +	unsigned int level = READ_ONCE(amps[0]->pdx_volume);
 +	int i, ret;
 +
-+	if (level > 20 || amps[0]->pdx_output != amps[1]->pdx_output)
++	if (level > CS35L41_PDX_UNITY ||
++	    amps[0]->pdx_output != amps[1]->pdx_output)
 +		return -EINVAL;
-+	if (amps[0]->pdx_output && amps[0]->pdx_applied == level &&
-+	    amps[1]->pdx_applied == level)
-+		return 0;
++	if (!level) {
++		monitor->ramp_left = 0;
++	} else if (!amps[0]->pdx_output || amps[0]->pdx_applied == CS35L41_PDX_MUTE) {
++		monitor->ramp_start = jiffies;
++		monitor->ramp_left = 96;
++	} else if (monitor->ramp_left &&
++		   time_after_eq(jiffies, cs35l41_pdx_next_step(monitor))) {
++		/* Even a late poll may release at most one 1/8 dB step. */
++		monitor->ramp_left--;
++	}
 +	for (i = 0; i < 2; i++) {
++		u32 target = cs35l41_pdx_level(level, i ? 0 : monitor->ramp_left);
++
 +		if (READ_ONCE(amps[0]->pdx_blocked) || READ_ONCE(amps[1]->pdx_blocked))
 +			return -EIO;
-+		ret = regmap_write(amps[i]->regmap, CS35L41_AMP_DIG_VOL_CTRL, cs35l41_pdx_level(level));
++		if (amps[i]->pdx_output && amps[i]->pdx_applied == target)
++			continue;
++		ret = regmap_write(amps[i]->regmap, CS35L41_AMP_DIG_VOL_CTRL, target);
 +		if (ret)
 +			return ret;
-+		amps[i]->pdx_applied = level;
++		amps[i]->pdx_applied = target;
 +		amps[i]->pdx_output = true;
 +		ret = cs35l41_pdx_guard(amps[i], true);
 +		if (ret)
@@ -1459,7 +1502,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +	}
 +	/* Both guards passed. Never unmute a merely prepared stream. */
 +	if (monitor->amps[0]->pdx_output) {
-+		ret = cs35l41_pdx_volume(monitor->amps);
++		ret = cs35l41_pdx_volume(monitor);
 +		if (ret) {
 +			monitor->error = cs35l41_pdx_stop_pair(monitor) ?: ret;
 +			goto report;
@@ -1515,7 +1558,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +		if (ret || val != power)
 +			return ret ?: -EIO;
 +	}
-+	return cs35l41_pdx_volume(amps);
++	return cs35l41_pdx_volume(monitor);
 +}
 +
 +static int cs35l41_pdx_transition(struct cs35l41_pdx_monitor *monitor, int cmd)
@@ -1682,7 +1725,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  	.set_sysclk = cs35l41_dai_set_sysclk,
  	.set_channel_map = cs35l41_set_channel_map,
  	.auto_selectable_formats = &cs35l41_selectable_formats,
-@@ -1100,6 +2408,14 @@
+@@ -1100,6 +2451,14 @@
  	dsp->fw = 9; /* 9 is WM_ADSP_FW_SPK_PROT in wm_adsp.c */
  	dsp->toggle_preload = true;
  
@@ -1697,7 +1740,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  	cs35l41_configure_cs_dsp(cs35l41->dev, cs35l41->regmap, &dsp->cs_dsp);
  
  	ret = cs35l41_write_fs_errata(cs35l41->dev, cs35l41->regmap);
-@@ -1124,6 +2440,7 @@
+@@ -1124,6 +2483,7 @@
  	default:
  		dev_err(cs35l41->dev, "wm_halo_init failed - Invalid Boost Type: %d\n",
  			cs35l41->hw_cfg.bst_type);
@@ -1705,7 +1748,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  		goto err_dsp;
  	}
  
-@@ -1132,9 +2449,12 @@
+@@ -1132,9 +2492,12 @@
  		dev_err(cs35l41->dev, "Write DSP1RX5_SRC: %d failed: %d\n", dsp1rx5_src, ret);
  		goto err_dsp;
  	}
@@ -1720,7 +1763,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  		goto err_dsp;
  	}
  	ret = regmap_write(cs35l41->regmap, CS35L41_DSP1_RX7_SRC,
-@@ -1209,6 +2529,44 @@
+@@ -1209,6 +2572,44 @@
  	return ret;
  }
  
@@ -1765,7 +1808,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *hw_cfg)
  {
  	u32 regid, reg_revid, i, mtl_revid, chipid_match;
-@@ -1289,64 +2647,52 @@
+@@ -1289,64 +2690,52 @@
  		goto err;
  	}
  
@@ -1861,7 +1904,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  	}
  
  	pm_runtime_put_autosuspend(cs35l41->dev);
-@@ -1356,12 +2702,16 @@
+@@ -1356,12 +2745,16 @@
  
  	return 0;
  
@@ -1878,7 +1921,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  err:
  	cs35l41_safe_reset(cs35l41->regmap, cs35l41->hw_cfg.bst_type);
  	regulator_bulk_disable(CS35L41_NUM_SUPPLIES, cs35l41->supplies);
-@@ -1374,16 +2724,18 @@
+@@ -1374,16 +2767,18 @@
  void cs35l41_remove(struct cs35l41_private *cs35l41)
  {
  	pm_runtime_get_sync(cs35l41->dev);
@@ -1901,7 +1944,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  	cs35l41_safe_reset(cs35l41->regmap, cs35l41->hw_cfg.bst_type);
  
  	pm_runtime_put_noidle(cs35l41->dev);
-@@ -1428,20 +2780,19 @@
+@@ -1428,20 +2823,19 @@
  		return ret;
  
  	/* Test key needs to be unlocked to allow the OTP settings to re-apply */
@@ -1929,7 +1972,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  }
  
  static int cs35l41_sys_suspend(struct device *dev)
-@@ -1494,3 +2845,4 @@
+@@ -1494,3 +2888,4 @@
  MODULE_DESCRIPTION("ASoC CS35L41 driver");
  MODULE_AUTHOR("David Rhodes, Cirrus Logic Inc, <david.rhodes@cirrus.com>");
  MODULE_LICENSE("GPL");
@@ -2068,7 +2111,7 @@ diff --git a/sound/soc/codecs/cs35l41.h b/sound/soc/codecs/cs35l41.h
 +	atomic_t dsp_owner;
 +	bool pdx_requested;
 +	unsigned int pdx_volume;
-+	unsigned int pdx_applied;
++	u32 pdx_applied; /* Exact AMP_DIG_VOL_CTRL readback expected during the ramp. */
 +	bool pdx_output;
 +	bool pdx_powered;
 +	bool pdx_blocked;

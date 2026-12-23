@@ -93,11 +93,21 @@ Pause, suspend, stop and teardown isolate both channels. The ordinary
 DAPM speaker pins stay disconnected by design.
 
 The shared ALSA control `Protected Speaker Playback Volume` ranges from
-0 (digital mute) to 20 (−46 dB). Each step from 1 to 20 adds 2 dB.
-The default is 20, matching the previous fixed limit. A mixer write
-only changes the requested index. START and the 100 ms protection poll
-apply one snapshot to both chips and verify each readback. A failure
-stops the pair. While idle the raw volume controls still show mute.
+0 (digital mute) to 43 (0 dB). Each step from 1 to 43 adds 2 dB.
+The default stays at 20 (−46 dB). The top matches the Sony XQ-BC52
+speaker path's digital index 817. The Android mixer also has separate
+analog and upstream controls. **Start at a low setting with the phone
+away from your ears.** The higher levels have no measured continuous
+power or sound pressure rating on this Linux path.
+
+On start, resume or unmute, the left channel starts 12 dB below the
+requested level, reaches −6 dB relative to target after 2200 ms and
+reaches target after another 1000 ms. The right channel uses the
+requested level throughout. This follows the Sony speaker mixer's
+`acoustic-safety` settings and [1/8 dB steps](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/kernel-modules/cs35l41/sound/soc/codecs/cs35l41.c#L1087-L1189).
+The protection worker applies each request to the pair, checks both
+chips and releases at most one step per poll. A late poll can extend
+the ramp. A failure stops both outputs. Idle readback shows mute.
 
 The paired path powers the five monitor ADCs used by the Sony DSP1
 route. The temperature input on DSP RX7 needs TEMPMON enabled in
@@ -108,7 +118,7 @@ unexpected output enable. A working chip temperature input alone
 cannot establish speaker coil temperature or a safe gain increase.
 
 The PDX215 guard reads both chips directly before output and every
-100 ms during playback. It requires the [Sony PDX215 overlay](https://github.com/sonyxperiadev/kernel-sony-msm-5.4-common/blob/bc2e2f92a841dda3b62698264741b48001407203/dtbo-pdx215.img)
+step during the ramp, then at 100 ms intervals. It requires the [Sony PDX215 overlay](https://github.com/sonyxperiadev/kernel-sony-msm-5.4-common/blob/bc2e2f92a841dda3b62698264741b48001407203/dtbo-pdx215.img)
 boost FET peak of 4000 mA (IPK field 0x40) and the [Sony driver defaults](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/kernel-modules/cs35l41/sound/soc/codecs/cs35l41-tables.c#L63-L94)
 for DTEMP_WARN_THLD (2) and OVERTEMP_CFG (1). The [binding](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/kernel-modules/cs35l41/Documentation/devicetree/bindings/sound/cs35l41.txt#L71-L80)
 maps 2 to a 125 °C amplifier die warning. A mismatch or read error
@@ -138,7 +148,7 @@ The nearer microphones each detected their channel in 19 simultaneous
 and 39 sequential 20 ms windows. The muted control produced no matches.
 Both chips returned to runtime suspend after close. These short tests
 do not establish sound pressure, continuous power limits, physical fault
-delivery or DSP hibernation with preloaded firmware. Keep the gain cap.
+delivery or DSP hibernation with preloaded firmware.
 
 ## Hardware still missing
 
