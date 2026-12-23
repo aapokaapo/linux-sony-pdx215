@@ -122,6 +122,23 @@ the whole register during preparation and playback. The
 unexpected output enable. A working chip temperature input alone
 cannot establish speaker coil temperature or a safe gain increase.
 
+On one provisioned XQ-BC52 a separate diagnostic build sampled VMON and
+IMON together on SD1 during protected playback. Only one amplifier drove
+SD1 at a time. At level 20 and S16 peak 4096, both monitors tracked the
+selected tone on both sides. Each side had four 20 ms tone captures and
+four digital silence controls. These are RMS projections at the marker
+frequency in raw signed 16-bit counts.
+
+| Side | Marker | VMON tone | VMON silence max | IMON tone | IMON silence max |
+|---|---:|---:|---:|---:|---:|
+| L | 1500 Hz | 1.824–2.183 | 0.068 | 1.571–1.822 | 0.237 |
+| R | 1000 Hz | 1.415–1.518 | 0.097 | 1.042–1.246 | 0.208 |
+
+This confirms a low-level electrical response. The DSP still reported
+zero output power and the voltage monitor flag stayed set. Absolute
+monitor calibration and limiting under load remain unverified. The
+diagnostic SD1 probe is separate from this playback-only build.
+
 The PDX215 guard reads both chips directly before output and on each
 poll during the ramp, then at 100 ms intervals. It requires the [Sony PDX215 overlay](https://github.com/sonyxperiadev/kernel-sony-msm-5.4-common/blob/bc2e2f92a841dda3b62698264741b48001407203/dtbo-pdx215.img)
 boost FET peak of 4000 mA (IPK field 0x40) and the [Sony driver defaults](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/kernel-modules/cs35l41/sound/soc/codecs/cs35l41-tables.c#L63-L94)
