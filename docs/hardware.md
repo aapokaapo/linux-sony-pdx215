@@ -80,6 +80,15 @@ depend on output enable even at digital mute. Continuous power and
 temperature limits remain unvalidated. Do not copy calibration between
 phones or enable the speaker mixer as a substitute for a UCM route.
 
+On PDX215, the driver unmasks the six protection sources handled by the
+CS35L41 interrupt handler, including the early temperature warning. The
+stereo monitor reads the mask back from hardware. An incomplete interrupt
+snapshot blocks the affected codec even if the driver cannot identify the
+source on the shared line. A blocked codec requires a fresh probe. Check
+the kernel log for the original error before attempting playback again.
+The [IRQ test](../tests/speaker_irq.py) simulates failed reads and fault
+acknowledgments. It cannot verify the physical interrupt line.
+
 ## Hardware still missing
 
 * Camera capture needs an SM8350 CAMSS implementation, CCI validation, PM8008

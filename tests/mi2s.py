@@ -502,6 +502,12 @@ static void check_pdata(void)
         assert(*pll==(i ? ~CS35L41_INT3_PLL_LOCK_MASK : ~0U));
     }
     writes=fail_at=0;
+    chip.hw_cfg.bst_type=CS35L41_INT_BOOST;
+    chip.dsp.fixed_firmware=true;
+    assert(!cs35l41_set_irq_masks(&chip) && writes==1);
+    assert(map.values[CS35L41_IRQ1_MASK1/4]==~CS35L41_PDX_FAULTS);
+    assert(!(map.values[CS35L41_IRQ1_MASK1/4] & CS35L41_TEMP_WARN));
+    writes=0;
     puts("CS35L41: SDOUT high impedance, IRQ masks and write failures OK");
 }
 static void check_slots(void)
@@ -872,6 +878,7 @@ with tempfile.TemporaryDirectory() as tmp:
         extract(codec, "static int cs35l41_set_channel_map("),
         extract(codec, "struct cs35l41_global_fs_config", "static int cs35l41_set_pdata"),
         extract(codec, "static int cs35l41_set_pdata("),
+        extract(codec, "#define CS35L41_PDX_FAULTS", "/* Do not release hardware"),
         extract(codec, "static int cs35l41_set_irq_masks("),
         "#define soc_dai_ret(dai, ret) (ret)",
         "struct ops { int (*set_bclk_ratio)(struct snd_soc_dai *, unsigned); };",
