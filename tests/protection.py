@@ -90,18 +90,19 @@ int main(void)
         }
         jiffies=~0UL-1000;
         assert(!cs35l41_pdx_volume(&m,1));
-        assert(cs35l41_pdx_volume(&m,43)==-EINVAL);
-        assert(cs35l41_pdx_volume(&m,21)==-EINVAL);
-        a[0].pdx_volume=20;
+        assert(cs35l41_pdx_volume(&m,44)==-EINVAL);
+        assert(cs35l41_pdx_volume(&m,~0U)==-EINVAL);
+        a[0].pdx_volume=43;
         assert(!cs35l41_pdx_start_watch(&m));
-        for (unsigned step=0;step<400;step++) {
+        for (unsigned step=0;step<768;step++) {
             unsigned before=bus[0].gain;
             assert(before==bus[1].gain);
             jiffies+=m.work.delay;
             cs35l41_pdx_watch(&m.work);
-            assert(!m.error && bus[0].gain==before+8 && bus[1].gain==before+8);
+            unsigned next=before==0xbff8 ? 0x8000 : before+8;
+            assert(!m.error && bus[0].gain==next && bus[1].gain==next);
         }
-        assert(bus[0].gain==0xb480 && m.work.delay==100);
+        assert(bus[0].gain==0x8000 && m.work.delay==100);
         assert(!cs35l41_pdx_volume(&m,1));
         unsigned low=bus[0].gain;
         assert(!cs35l41_pdx_volume(&m,20));
@@ -109,7 +110,8 @@ int main(void)
         assert(bus[0].gain==low && bus[1].gain==low);
         assert(!cs35l41_pdx_volume(&m,0));
         assert(bus[0].gain==CS35L41_PDX_MUTE && bus[1].gain==CS35L41_PDX_MUTE);
-        assert(!cs35l41_pdx_volume(&m,20));
+        assert(!cs35l41_pdx_volume(&m,43));
+        assert(m.rise_left==368);
         assert(bus[0].gain==0xb180 && bus[1].gain==0xb180);
         m.xrun.delay=100;
         assert(cs35l41_pdx_latch_fault(a+side,CS35L41_TEMP_WARN));

@@ -687,8 +687,8 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +
 +/* The Sony mixer uses raw PCM index 817 (0 dB) on both channels. */
 +#define CS35L41_PDX_UNITY 43
-+/* Keep the gain low until both coil and limiter telemetry are verified. */
-+#define CS35L41_PDX_MAX 20
++/* Start quietly even when userspace restores a higher target. */
++#define CS35L41_PDX_DEFAULT 20
 +
 +/* The left component owns the request. Only the paired PCM path does I/O. */
 +static int cs35l41_stereo_get(struct snd_kcontrol *kcontrol,
@@ -708,7 +708,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +	struct cs35l41_private *amp = snd_soc_component_get_drvdata(component);
 +	long level = value->value.integer.value[0];
 +
-+	if (level < 0 || level > CS35L41_PDX_MAX)
++	if (level < 0 || level > CS35L41_PDX_UNITY)
 +		return -EINVAL;
 +	if (level && READ_ONCE(amp->pdx_blocked))
 +		return -EIO;
@@ -718,11 +718,11 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +	return 1;
 +}
 +
-+/* Index zero is digital mute. Indices 1..20 span -84 to -46 dB. */
++/* Index zero is digital mute. Indices 1..43 span -84 to 0 dB. */
 +static const DECLARE_TLV_DB_SCALE(cs35l41_stereo_tlv, -8600, 200, 1);
 +static const struct snd_kcontrol_new cs35l41_stereo_control =
 +	SOC_SINGLE_EXT_TLV("Protected Speaker Playback Volume", SND_SOC_NOPM, 0,
-+			   CS35L41_PDX_MAX, 0,
++			   CS35L41_PDX_UNITY, 0,
 +			   cs35l41_stereo_get, cs35l41_stereo_put, cs35l41_stereo_tlv);
 +
 +static const struct snd_kcontrol_new cs35l41_speaker_control =
@@ -787,7 +787,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +
 +		/* One unprefixed mixer control for both channels on the card. */
 +		if (component->name_prefix && !strcmp(component->name_prefix, "L")) {
-+			cs35l41->pdx_volume = CS35L41_PDX_MAX;
++			cs35l41->pdx_volume = CS35L41_PDX_DEFAULT;
 +			ret = snd_ctl_add(component->card->snd_card,
 +					  snd_ctl_new1(&cs35l41_stereo_control, component));
 +			if (ret)
@@ -820,7 +820,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  }
  
  static const u64 cs35l41_selectable_formats =
-@@ -961,48 +1419,1017 @@
+@@ -961,48 +1419,1020 @@
  	SND_SOC_POSSIBLE_DAIFMT_IB_NF	|
  	SND_SOC_POSSIBLE_DAIFMT_IB_IF;
  
@@ -956,7 +956,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +{
 +	u32 pcm;
 +
-+	if (!level || level > CS35L41_PDX_MAX ||
++	if (!level || level > CS35L41_PDX_UNITY ||
 +	    attenuation > 96 + 16 * (level - 1))
 +		return CS35L41_PDX_MUTE;
 +	pcm = 2048 - (CS35L41_PDX_UNITY - level) * 16 - attenuation;
@@ -1507,7 +1507,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +	struct cs35l41_private **amps = monitor->amps;
 +	int i, ret;
 +
-+	if (level > CS35L41_PDX_MAX ||
++	if (level > CS35L41_PDX_UNITY ||
 +	    amps[0]->pdx_output != amps[1]->pdx_output)
 +		return -EINVAL;
 +	if (!level) {
@@ -1516,7 +1516,10 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
 +	} else if (!amps[0]->pdx_output || amps[0]->pdx_applied == CS35L41_PDX_MUTE) {
 +		monitor->ramp_start = jiffies;
 +		monitor->ramp_left = 96;
-+		monitor->rise_left = 0;
++		/* Finish the startup envelope before rising above the default. */
++		monitor->rise_left = level > CS35L41_PDX_DEFAULT ?
++			(level - CS35L41_PDX_DEFAULT) * 16 : 0;
++		monitor->rise_at = jiffies + msecs_to_jiffies(20);
 +	} else {
 +		/* Preserve the applied gain across retargets. Drops take effect
 +		 * immediately, increases wait for the startup envelope to finish.
@@ -1877,7 +1880,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  	.name = "cs35l41-codec",
  	.probe = cs35l41_component_probe,
  	.remove = cs35l41_component_remove,
-@@ -1100,6 +2527,14 @@
+@@ -1100,6 +2530,14 @@
  	dsp->fw = 9; /* 9 is WM_ADSP_FW_SPK_PROT in wm_adsp.c */
  	dsp->toggle_preload = true;
  
@@ -1892,7 +1895,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  	cs35l41_configure_cs_dsp(cs35l41->dev, cs35l41->regmap, &dsp->cs_dsp);
  
  	ret = cs35l41_write_fs_errata(cs35l41->dev, cs35l41->regmap);
-@@ -1124,6 +2559,7 @@
+@@ -1124,6 +2562,7 @@
  	default:
  		dev_err(cs35l41->dev, "wm_halo_init failed - Invalid Boost Type: %d\n",
  			cs35l41->hw_cfg.bst_type);
@@ -1900,7 +1903,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  		goto err_dsp;
  	}
  
-@@ -1132,9 +2568,12 @@
+@@ -1132,9 +2571,12 @@
  		dev_err(cs35l41->dev, "Write DSP1RX5_SRC: %d failed: %d\n", dsp1rx5_src, ret);
  		goto err_dsp;
  	}
@@ -1915,7 +1918,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  		goto err_dsp;
  	}
  	ret = regmap_write(cs35l41->regmap, CS35L41_DSP1_RX7_SRC,
-@@ -1209,6 +2648,44 @@
+@@ -1209,6 +2651,44 @@
  	return ret;
  }
  
@@ -1960,7 +1963,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *hw_cfg)
  {
  	u32 regid, reg_revid, i, mtl_revid, chipid_match;
-@@ -1289,38 +2766,12 @@
+@@ -1289,38 +2769,12 @@
  		goto err;
  	}
  
@@ -2000,7 +2003,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  	ret = cs35l41_set_pdata(cs35l41);
  	if (ret < 0) {
  		dev_err_probe(cs35l41->dev, ret, "Set pdata failed\n");
-@@ -1333,7 +2784,7 @@
+@@ -1333,7 +2787,7 @@
  
  	ret = cs35l41_dsp_init(cs35l41);
  	if (ret < 0)
@@ -2009,7 +2012,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  
  	pm_runtime_set_autosuspend_delay(cs35l41->dev, 3000);
  	pm_runtime_use_autosuspend(cs35l41->dev);
-@@ -1341,12 +2792,26 @@
+@@ -1341,12 +2795,26 @@
  	pm_runtime_get_noresume(cs35l41->dev);
  	pm_runtime_enable(cs35l41->dev);
  
@@ -2040,7 +2043,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  	}
  
  	pm_runtime_put_autosuspend(cs35l41->dev);
-@@ -1356,12 +2821,16 @@
+@@ -1356,12 +2824,16 @@
  
  	return 0;
  
@@ -2057,7 +2060,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  err:
  	cs35l41_safe_reset(cs35l41->regmap, cs35l41->hw_cfg.bst_type);
  	regulator_bulk_disable(CS35L41_NUM_SUPPLIES, cs35l41->supplies);
-@@ -1374,16 +2843,18 @@
+@@ -1374,16 +2846,18 @@
  void cs35l41_remove(struct cs35l41_private *cs35l41)
  {
  	pm_runtime_get_sync(cs35l41->dev);
@@ -2080,7 +2083,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  	cs35l41_safe_reset(cs35l41->regmap, cs35l41->hw_cfg.bst_type);
  
  	pm_runtime_put_noidle(cs35l41->dev);
-@@ -1428,20 +2899,19 @@
+@@ -1428,20 +2902,19 @@
  		return ret;
  
  	/* Test key needs to be unlocked to allow the OTP settings to re-apply */
@@ -2107,7 +2110,7 @@ diff --git a/sound/soc/codecs/cs35l41.c b/sound/soc/codecs/cs35l41.c
  }
  
  static int cs35l41_sys_suspend(struct device *dev)
-@@ -1494,3 +2964,4 @@
+@@ -1494,3 +2967,4 @@
  MODULE_DESCRIPTION("ASoC CS35L41 driver");
  MODULE_AUTHOR("David Rhodes, Cirrus Logic Inc, <david.rhodes@cirrus.com>");
  MODULE_LICENSE("GPL");

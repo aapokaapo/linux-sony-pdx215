@@ -93,13 +93,16 @@ Pause, suspend, stop and teardown isolate both channels. The ordinary
 DAPM speaker pins stay disconnected by design.
 
 The shared ALSA control `Protected Speaker Playback Volume` ranges from
-0 (digital mute) to 20 (−46 dB). Levels 1 through 20 use 2 dB steps.
-The ceiling stays at the default pending validation of coil temperature,
-feedback and DSP limiting. The protection image supplies CAL_AMBIENT
+0 (digital mute) to 43 (0 dB). Levels 1 through 43 use 2 dB steps.
+The initial setting is 20 (−46 dB). Higher levels are experimental.
+Coil temperature and DSP limiting remain unverified. Keep the phone
+away from your ears and start quietly. The protection image supplies CAL_AMBIENT
 at XM offset 7. Both live words must match its initial value of 23.
 This is a calibration parameter. It does not measure coil temperature.
 
-On start, resume or unmute both channels begin 12 dB below target,
+On start, resume or unmute the initial target is the lower of level 20
+and the requested level. Higher requests continue on the live ramp.
+Both channels begin 12 dB below the initial target,
 reach −6 dB relative to target after 2200 ms and reach the target
 after another 1000 ms. Both use the Sony left speaker's startup timing
 and [1/8 dB steps](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/kernel-modules/cs35l41/sound/soc/codecs/cs35l41.c#L1087-L1189).
