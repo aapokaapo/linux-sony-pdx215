@@ -177,6 +177,29 @@ The SM8350 reference uses the Lite 48x table for Lite 580. Its full
 VFE580 has a distinct top configuration. The RDI1 mux shift in that
 table alone does not establish a need to write the mux during raw capture.
 
+### Stock camera module metadata
+
+Use the five original `com.sony.sensormodule.*.bin` files from the
+`lib64/camera` directory of your extracted Android vendor image.
+Keep these files local. To match both embedded sensor names in each
+file against the DTBO inventory and verify the raw lane settings, run
+
+```sh
+python3 scripts/check-camera.py --modules vendor/lib64/camera first.dtbo second.dtbo
+```
+
+| DTBO module | Stock filename suffix | Raw laneAssign |
+| --- | --- | --- |
+| SEM12BC2 | hohgant_imx557 | 0x0210 |
+| LGI12BS0 | lohner_imx663 | 0x3210 |
+| SUN08BS0 | ayame_s5k4h7 | 0x3210 |
+| SEM12BS7 | hohgant_imx363 | 0x3210 |
+| SUNHQCN1 | icarus_imx316 | 0x0010 |
+
+The reader supports the inspected Chromatix 2.0 layout. All five
+report `isComboMode=0`. These values alone do not identify a PHY port,
+D-PHY versus C-PHY mode or the active lane count for a given resolution.
+
 ### CSIPHY timing and supplies
 
 Sony describes six CSIPHY v1.2.3 receivers. The merged-tree check

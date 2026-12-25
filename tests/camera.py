@@ -2,6 +2,7 @@
 """Exercise the camera checks with synthetic data, without vendor firmware."""
 from pathlib import Path
 import runpy
+import struct
 import unittest
 
 root = Path(__file__).resolve().parents[1]
@@ -52,6 +53,28 @@ class Camera(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.check()
                 node[prop] = old
+
+    def test_sensor_fields(self):
+        names = [b'sensorName', b'sensorName', b'laneAssign', b'isComboMode']
+        blob = bytearray(232 + 72 * 4 + 48 + 32)
+        struct.pack_into('<28s', blob, 0, b'QTI Chromatix Header')
+        struct.pack_into('<III', blob, 28, len(blob), 2, 0)
+        struct.pack_into('<II', blob, 152, 160, 3)
+        data = 232 + 72 * 4
+        struct.pack_into('<9Q', blob, 160, 0, 232, 288, 1, data, 48, 2, data + 48, 32)
+        for i, (name, offset) in enumerate(zip(names, (0, 16, 32, 40), strict=True)):
+            struct.pack_into('<Q32sQQQQ', blob, 232 + i * 72, i + 1, name, 0, 0,
+                             offset, 16 if i < 2 else 8)
+        struct.pack_into('<16s16sQQ', blob, data, b'TEST', b'TEST', 0x210, 0)
+        parse = camera['sensor_fields']
+        self.assertEqual(parse(bytes(blob)), ('TEST', 0x210, 0))
+        for index in (0, 28, 32, 152, 176, 232, 232 + 56, data + 16):
+            changed = bytearray(blob)
+            changed[index] ^= 0xff
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                parse(bytes(changed))
+        with self.assertRaises(ValueError):
+            parse(blob[:100])
 
     def test_rails(self):
         props = {'cam_vio-supply': (12,), 'cam-vreg-name': ['cam_vio']}
