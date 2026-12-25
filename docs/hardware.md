@@ -226,10 +226,25 @@ against the pinned checkout to check both legacy timing formulas.
 For a simulated 400 MHz link and 300 MHz timer, the three-phase IP's
 D-PHY calculation returns 21. Using the receiver clock would give 31.
 
-The SM8350 reference uses different common and lane settings from
-SM8250, including coordinated common-register programming across
-receivers. The timing change does not add that initialization sequence
-or select a sensor lane layout. Neither has been tested on hardware.
+The experimental `csiphy_ops_sm8350` implements non-combo D-PHY
+programming for two or four straight, unflipped data lanes. The first
+power request acquires runtime PM, two supplies per receiver and all
+six pairs of receiver and timer clocks. The driver checks their actual
+rates before accessing registers. A per-CAMSS mutex serializes power
+and streaming. The last stream clears shared controls and the last
+power release drops clocks, supplies and runtime PM in reverse order.
+
+The current board has no SM8350 resource table selecting these operations.
+Camera capture stays disabled. Before enabling it, validate regulator
+and clock dependencies, reset behavior, interrupt masks and the computed
+settle count against measured link timing. The C-PHY modes remain
+offline references. Never select D-PHY for a C-PHY-only sensor.
+
+Run `python3 tests/csiphy.py` to compile the patched functions with
+simulated resources. The test compares reset and register order against
+the offline reference at a supplied settle count of 34. It separately
+checks timing arithmetic, startup failures and concurrent power cycles.
+The mock cannot establish electrical timing or capture quality.
 
 ### Comparing a receiver trace offline
 
