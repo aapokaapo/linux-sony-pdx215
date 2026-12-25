@@ -166,6 +166,22 @@ camcc = '/soc@0/clock-controller@ad00000'
 expect(camcc, 'compatible', 'qcom,sm8350-camcc', 's')
 expect(camcc, 'reg', '0 ad00000 0 10000')
 
+# Sideband switches are active high. Keep GPIOs untouched during bring-up.
+spmi = '/soc@0/spmi@c440000'
+for suffix, bank, pin in (
+    ('0-vana', spmi + '/pmic@2/gpio@8800', 9),
+    ('1-vana', tlmm, 166),
+    ('3-vana', tlmm, 2),
+    ('4-lvdd', spmi + '/pmic@3/gpio@8800', 6),
+):
+    switch = '/regulator-camera' + suffix
+    expect(switch, 'compatible', 'regulator-fixed', 's')
+    expect(switch, 'status', 'disabled', 's')
+    expect(switch, 'gpio', f"{get(bank, 'phandle')} {pin:x} 0")
+    expect(switch, 'enable-active-high', '')
+    if {'regulator-always-on', 'regulator-boot-on', 'gpios'} & set(props(switch)):
+        raise ValueError(f'Unexpected camera switch override at {switch}')
+
 # Sagami has two masters per CCI. The first stage must not probe sensors.
 cam = get(camcc, 'phandle')
 for index, (address, irq) in enumerate((('ac4f000', 460), ('ac50000', 271))):

@@ -28,7 +28,7 @@
 	};
 };
 
-// Camera clock controller. Sensor rails and capture remain unconfigured.
+// Camera clock controller. Sensor power and capture remain disabled.
 &{/soc@0} {
 	camcc: clock-controller@ad00000 {
 		compatible = "qcom,sm8350-camcc";

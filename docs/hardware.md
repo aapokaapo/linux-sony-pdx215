@@ -107,6 +107,25 @@ Module 4 also uses SLG51000 LDO1, LDO3 and LDO5. A driver must account
 for other consumers when disabling rails. This check covers direct
 references, not voltage, sequencing delays or electrical availability.
 
+The four active-high switches are disabled in the Linux tree. Sony
+specifies no fixed output voltages for these switches.
+
+| Module | Supply | GPIO controller | Line |
+| --- | --- | --- | --- |
+| SEM12BC2 | VANA | PM8350c | 9 |
+| LGI12BS0 | VANA | TLMM | 166 |
+| SEM12BS7 | VANA | TLMM | 2 |
+| SUNHQCN1 | VDIG2 (LVDD) | PM8350b | 6 |
+
+The merged-tree check also verifies both PM8008 input banks. PM8008i
+uses addresses 0x08/0x09 and reset GPIO 6. PM8008j uses 0x0c/0x0d
+and reset GPIO 167. Both reset lines are driven high by Sony pinctrl.
+PM8008j L1/L2 use PM8350 S12. The other input groups on both chips use
+PM8350c BOB. Linux names the IRQ lines on GPIOs 116 and 165, but the
+Sony nodes lack interrupt trigger information. Confirm the trigger
+before declaring the PMICs. The upstream driver requires an IRQ and
+claims the second I2C address itself.
+
 The Sony SM8350 capture layout has six CSIPHY v1.2.3 blocks. Each of
 the three full VFE580 blocks contains CSID at offset 0x1200 and lists
 the same additional range at 0xac42000 (size 0x8000). Each of the two

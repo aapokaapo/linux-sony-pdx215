@@ -31,6 +31,54 @@ def check_pipeline(read, cells):
             block('csid' + suffix, 'csid' + variant + '580', (base + offset, 0x1000), irq)
 
 
+def check_power(read, cells):
+    """Check Sony's GPIO switches and both PM8008 input supply banks."""
+    def symbol(label):
+        path, = read('-ts', '/__symbols__', label)
+        return path
+
+    def handle(label):
+        value, = cells(symbol(label), 'phandle')
+        return value
+
+    for index, bank, pin in (
+        (0, 'pm8350c_gpios', 9),
+        (1, 'tlmm', 166),
+        (3, 'tlmm', 2),
+        (4, 'pm8350b_gpios', 6),
+    ):
+        rail = 'lvdd' if index == 4 else 'vana'
+        label = f'camera{index}_{rail}_vreg'
+        node = symbol(label)
+        if (read('-ts', node, 'compatible') != ['regulator-fixed']
+                or cells(node, 'gpio') != (handle(bank), pin, 0)
+                or 'enable-active-high' not in read('-p', node)):
+            raise ValueError(f'Unexpected camera switch at {node}')
+        module = symbol(f'sony_camera_module_{index}')
+        supply = 'cam_vdig2' if index == 4 else 'cam_vana'
+        if cells(module, supply + '-supply') != (handle(label),):
+            raise ValueError(f'Unexpected switch consumer at {module}')
+
+    bus = symbol('qupv3_se13_i2c')
+    for chip, address, pin in (('pm8008i', 8, 6), ('pm8008j', 12, 167)):
+        pmic = f'{bus}/{chip}@{address:x}'
+        state = f'sm_gpio_{pin}'
+        config = symbol(state) + '/config'
+        if (cells(pmic, 'reg') != (address,)
+                or cells(pmic, 'pinctrl-0') != (handle(state),)
+                or read('-ts', config, 'pins') != [f'gpio{pin}']
+                or 'output-high' not in read('-p', config)):
+            raise ValueError(f'Unexpected PM8008 reset at {pmic}')
+        second = f'{bus}/{chip}@{address + 1:x}'
+        if cells(second, 'reg') != (address + 1,):
+            raise ValueError(f'Unexpected PM8008 secondary address at {second}')
+        regulators = second + f'/qcom,{chip}-regulator'
+        for group in ('l1_l2', 'l3_l4', 'l5', 'l6', 'l7'):
+            source = 'pm8350_s12' if chip == 'pm8008j' and group == 'l1_l2' else 'pm8350c_bob'
+            if cells(regulators, f'vdd_{group}-supply') != (handle(source),):
+                raise ValueError(f'Unexpected input supply for {chip} {group}')
+
+
 def providers(path, symbols):
     # Overlay phandles are relocated by libfdt. Compare paths, never raw numbers.
     def batch(fmt, pairs):
@@ -86,6 +134,7 @@ def inventory(path, merged=False):
     labels = read('-p', '/__symbols__')
     if merged:
         check_pipeline(read, cells)
+        check_power(read, cells)
         targets = providers(path, labels)
     symbols = [s for s in labels if re.fullmatch('sony_camera_module_[0-9]+', s)]
     if sorted(symbols) != [f'sony_camera_module_{n}' for n in range(5)]:
@@ -157,6 +206,7 @@ def main():
         for label, steps in [('on', on), ('off', off)]:
             print(' ', label, ' '.join(cmd for cmd, _ in steps))
     if args.base:
+        print('PDX215: 4 camera switches and both PM8008 reset and input routes verified')
         print('SM8350: 6 CSIPHY, 3 full and 2 Lite VFE/CSID pairs verified')
     print(f'Validated {len(files)} overlay(s) offline')
 

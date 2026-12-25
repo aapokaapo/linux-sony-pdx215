@@ -1,7 +1,43 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <dt-bindings/clock/qcom,sm8350-camcc.h>
 
-// Sagami camera control buses only. Keep both controllers disabled until
+// Sony describes these four controls as switches without voltage constraints.
+// Leave them unclaimed until sensor-specific power sequences are available.
+/ {
+	camera0_vana: regulator-camera0-vana {
+		compatible = "regulator-fixed";
+		regulator-name = "camera0_vana";
+		gpio = <&pm8350c_gpios 9 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
+
+	camera1_vana: regulator-camera1-vana {
+		compatible = "regulator-fixed";
+		regulator-name = "camera1_vana";
+		gpio = <&tlmm 166 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
+
+	camera3_vana: regulator-camera3-vana {
+		compatible = "regulator-fixed";
+		regulator-name = "camera3_vana";
+		gpio = <&tlmm 2 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
+
+	camera4_lvdd: regulator-camera4-lvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "camera4_lvdd";
+		gpio = <&pm8350b_gpios 6 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
+};
+
+// Keep both CCI controllers disabled until
 // the sensor supply sequencing and the matching capture path are ready.
 &soc {
 	cci0: cci@ac4f000 {
