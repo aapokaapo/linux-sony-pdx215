@@ -62,6 +62,31 @@ address in the device tree.
 | Touch | Explicit post-boot AC3792 client with 10 ms input polling while open, ten slots and a bounded 64-record FIFO read | Confirm multitouch, release, wake, latency and power use before changing the boot default. |
 | Camera clocks | SM8350 CAMCC with its MMCX/MX votes, clocks, resets and power domains | Check clock provider probe. There are no camera capture nodes. |
 
+## Experimental USB-C DisplayPort
+
+The PDX215 firmware sends a 36-byte DisplayPort notification. The default
+handler acknowledges it without switching the AUX lines. The upstream
+32-byte notification path is unchanged. For a development kernel with
+MSM DP and the Sagami SBU switch, add `pmic_glink_altmode.pdx215_dp=1`
+to the kernel command line for a controlled test. Remove the parameter
+to restore the default. Keep a working recovery image available.
+
+The experimental path accepts port zero, USB3 plus DP, CC1 or CC2 and pin
+assignment D. It does not request the USB SuperSpeed lanes for four-lane DP.
+The [Sony display driver](https://github.com/sonyxperiadev/kernel-techpack-display/blob/49462d6b5930b0de8a6ad84136420fd6b4fcc257/msm/dp/dp_altmode.c)
+uses payload byte 8 for the assignment and HPD bits. That byte still needs
+confirmation on retail firmware. With dynamic debug enabled for
+`pmic_glink_altmode.c`, compare the reported orientation, mux and DP byte
+against the dock state. A reported mux value alone does not confirm video.
+
+Run `make check` for the software tests. On hardware, check the internal
+panel first, then use a two-lane DP dock and inspect
+`/sys/class/drm/card*-DP-*/status` and `modes`. Verify a stable external
+image, USB 3 traffic, both cable orientations, unplug and reconnect.
+Repeat with the internal display blanked. A USB-only connection should
+leave the AUX switch off. The host tests simulate the mux and hotplug
+bridge and cannot validate the wire format, electrical routing or link training.
+
 ## Panel brightness
 
 The retained ANA6707 panel exposes levels 1–2047 in normal mode. Sony

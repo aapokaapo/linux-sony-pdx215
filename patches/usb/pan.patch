@@ -1,24 +1,25 @@
 diff --git a/drivers/soc/qcom/pmic_glink_altmode.c b/drivers/soc/qcom/pmic_glink_altmode.c
 --- a/drivers/soc/qcom/pmic_glink_altmode.c
 +++ b/drivers/soc/qcom/pmic_glink_altmode.c
-@@ -143,6 +143,9 @@
+@@ -143,6 +143,11 @@
  	struct pmic_glink_client *client;
  
  	struct work_struct enable_work;
 +	struct delayed_work pdx_pan;
 +	bool pdx215;
 +	bool pdx_up;
++	bool pdx_routed;
++	unsigned int pdx_event;
  
  	struct pmic_glink_altmode_port ports[PMIC_GLINK_MAX_PORTS];
  };
-@@ -511,6 +514,36 @@
+@@ -511,6 +516,122 @@
  	queue_work(system_freezable_wq, &alt_port->work);
  }
  
 +/*
 + * Sagami 61.2 sends a 20-byte PAN payload, followed by a reserved word.
-+ * Only port_idx is needed for Sony's unhandled-client acknowledgement.
-+ * Do not interpret extended data as an upstream mux configuration.
++ * The upstream 32-byte format keeps its own handler.
 + */
 +static bool pdx215_pan_match(const void *data, size_t len)
 +{
@@ -32,13 +33,100 @@ diff --git a/drivers/soc/qcom/pmic_glink_altmode.c b/drivers/soc/qcom/pmic_glink
 +	       ((const u8 *)data)[sizeof(*hdr)] == 0;
 +}
 +
++static bool pdx215_dp;
++module_param(pdx215_dp, bool, 0444);
++MODULE_PARM_DESC(pdx215_dp, "Experimental Sagami USB3 + two-lane DisplayPort");
++
++#define PDX_ACK		BIT(0)
++#define PDX_DETACH	BIT(1)
++#define PDX_ROUTE	BIT(2)
++#define PDX_REVERSE	BIT(3)
++#define PDX_HPD		BIT(4)
++#define PDX_IRQ		BIT(5)
++
++/*
++ * Sony dp_altmode.c: orientation at byte 1, pin and HPD at byte 8.
++ * Keep four-lane assignments away from the shared USB3 PHY.
++ */
++static unsigned int pdx215_pan_event(const u8 *payload)
++{
++	u8 orientation = payload[1], mux = payload[2], dp = payload[8];
++	u8 pin = dp & GENMASK(5, 0);
++
++	if (!pdx215_dp || !IS_ENABLED(CONFIG_DRM_MSM_DP))
++		return PDX_ACK;
++	if (mux == MUX_CTRL_STATE_NO_CONN || !pin ||
++	    mux == MUX_CTRL_STATE_USB3_ONLY || mux == MUX_CTRL_STATE_DP4LN)
++		return PDX_ACK | PDX_DETACH;
++	if (orientation > 1 || mux != MUX_CTRL_STATE_USB3_DP ||
++	    pin != DPAM_HPD_D || ((dp & BIT(7)) && !(dp & BIT(6))))
++		return PDX_ACK;
++
++	return PDX_ACK | PDX_ROUTE | (orientation ? PDX_REVERSE : 0) |
++	       ((dp & BIT(6)) ? PDX_HPD : 0) | ((dp & BIT(7)) ? PDX_IRQ : 0);
++}
++
++/* Only the delayed worker owns pdx_routed. Keep the mux data on its stack. */
++static void pdx215_pan_route(struct pmic_glink_altmode *altmode, unsigned int event)
++{
++	struct pmic_glink_altmode_port *port = &altmode->ports[0];
++	struct typec_displayport_data dp = {};
++	struct typec_mux_state state = {};
++	int ret;
++
++	if (!port->altmode || !port->typec_switch || !port->typec_mux ||
++	    port->typec_retimer)
++		return;
++
++	if (event & PDX_ROUTE) {
++		ret = typec_switch_set(port->typec_switch, event & PDX_REVERSE ?
++				       TYPEC_ORIENTATION_REVERSE : TYPEC_ORIENTATION_NORMAL);
++		if (ret)
++			goto disconnect;
++
++		dp.status = DP_STATUS_ENABLED;
++		if (event & PDX_HPD)
++			dp.status |= DP_STATUS_HPD_STATE;
++		if (event & PDX_IRQ)
++			dp.status |= DP_STATUS_IRQ_HPD;
++		dp.conf = DP_CONF_SET_PIN_ASSIGN(BIT(DP_PIN_ASSIGN_D));
++		state.alt = &port->dp_alt;
++		state.mode = TYPEC_DP_STATE_D;
++		state.data = &dp;
++		ret = typec_mux_set(port->typec_mux, &state);
++		if (ret)
++			goto disconnect;
++		altmode->pdx_routed = true;
++		drm_aux_hpd_bridge_notify(&port->bridge->dev,
++					  event & PDX_HPD ? connector_status_connected :
++					  connector_status_disconnected);
++		return;
++	}
++	if (!(event & PDX_DETACH) || !altmode->pdx_routed)
++		return;
++	ret = 0;
++disconnect:
++	if (ret)
++		dev_warn_ratelimited(altmode->dev, "DP routing failed: %d\n", ret);
++	drm_aux_hpd_bridge_notify(&port->bridge->dev, connector_status_disconnected);
++	state = (struct typec_mux_state){ .mode = TYPEC_STATE_SAFE };
++	ret = typec_mux_set(port->typec_mux, &state);
++	altmode->pdx_routed = !!ret;
++	if (ret)
++		dev_warn_ratelimited(altmode->dev, "DP disconnect failed: %d\n", ret);
++}
++
 +static void pdx215_pan_worker(struct work_struct *work)
 +{
 +	struct pmic_glink_altmode *altmode =
 +		container_of(to_delayed_work(work), struct pmic_glink_altmode, pdx_pan);
++	unsigned int event = xchg(&altmode->pdx_event, 0);
 +	int ret;
 +
 +	if (!READ_ONCE(altmode->pdx_up))
++		event = PDX_DETACH;
++	pdx215_pan_route(altmode, event);
++	if (!(event & PDX_ACK) || !READ_ONCE(altmode->pdx_up))
 +		return;
 +	ret = pmic_glink_altmode_request(altmode, ALTMODE_PAN_ACK, 0);
 +	if (ret)
@@ -48,19 +136,26 @@ diff --git a/drivers/soc/qcom/pmic_glink_altmode.c b/drivers/soc/qcom/pmic_glink
  static void pmic_glink_altmode_callback(const void *data, size_t len, void *priv)
  {
  	struct pmic_glink_altmode *altmode = priv;
-@@ -526,6 +559,11 @@
+@@ -526,6 +647,18 @@
  		complete(&altmode->pan_ack);
  		break;
  	case USBC_NOTIFY_IND:
 +		if (altmode->pdx215 && pdx215_pan_match(data, len)) {
-+			if (READ_ONCE(altmode->pdx_up))
++			if (READ_ONCE(altmode->pdx_up)) {
++				const u8 *payload = (const u8 *)(hdr + 1);
++				unsigned int event = pdx215_pan_event(payload);
++
++				dev_dbg(altmode->dev, "Sagami orientation=%u mux=%u dp=%#x\n",
++					payload[1], payload[2], payload[8]);
++				WRITE_ONCE(altmode->pdx_event, event);
 +				schedule_delayed_work(&altmode->pdx_pan, msecs_to_jiffies(20));
++			}
 +			break;
 +		}
  		pmic_glink_altmode_sc8280xp_notify(altmode, svid, data, len);
  		break;
  	case USBC_SC8180X_NOTIFY_IND:
-@@ -555,6 +593,7 @@
+@@ -555,6 +688,7 @@
  	struct pmic_glink_altmode_port *alt_port;
  	unsigned int port;
  
@@ -68,20 +163,32 @@ diff --git a/drivers/soc/qcom/pmic_glink_altmode.c b/drivers/soc/qcom/pmic_glink
  	disable_work_sync(&altmode->enable_work);
  
  	for (port = 0; port < ARRAY_SIZE(altmode->ports); port++) {
-@@ -586,6 +625,12 @@
- static void pmic_glink_altmode_pdr_notify(void *priv, int state)
+@@ -564,6 +698,7 @@
+ 
+ 		disable_work_sync(&alt_port->work);
+ 	}
++	pdx215_pan_route(altmode, PDX_DETACH);
+ }
+ 
+ static void pmic_glink_altmode_enable_worker(struct work_struct *work)
+@@ -587,6 +722,16 @@
  {
  	struct pmic_glink_altmode *altmode = priv;
-+
+ 
 +	if (altmode->pdx215) {
 +		WRITE_ONCE(altmode->pdx_up, state == SERVREG_SERVICE_STATE_UP);
-+		if (state != SERVREG_SERVICE_STATE_UP)
++		if (state != SERVREG_SERVICE_STATE_UP && pdx215_dp) {
++			WRITE_ONCE(altmode->pdx_event, PDX_DETACH);
++			mod_delayed_work(system_percpu_wq, &altmode->pdx_pan, 0);
++		} else if (state != SERVREG_SERVICE_STATE_UP) {
 +			cancel_delayed_work(&altmode->pdx_pan);
++		}
 +	}
- 
++
  	if (state == SERVREG_SERVICE_STATE_UP)
  		schedule_work(&altmode->enable_work);
-@@ -619,6 +664,8 @@
+ }
+@@ -619,6 +764,8 @@
  	else
  		altmode->owner_id = PMIC_GLINK_OWNER_USBC_PAN;
  
