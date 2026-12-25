@@ -614,7 +614,15 @@ diff --git a/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c b/drivers/
 diff --git a/drivers/media/platform/qcom/camss/camss.h b/drivers/media/platform/qcom/camss/camss.h
 --- a/drivers/media/platform/qcom/camss/camss.h
 +++ b/drivers/media/platform/qcom/camss/camss.h
-@@ -131,6 +131,10 @@
+@@ -93,6 +93,7 @@
+ 	CAMSS_8250,
+ 	CAMSS_8280XP,
+ 	CAMSS_8300,
++	CAMSS_8350,
+ 	CAMSS_845,
+ 	CAMSS_8550,
+ 	CAMSS_8650,
+@@ -131,6 +132,10 @@
  	struct media_device media_dev;
  	struct device *dev;
  	struct csiphy_device *csiphy;

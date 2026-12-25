@@ -126,7 +126,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss-vfe.h b/drivers/media/platf
 diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
 --- a/drivers/media/platform/qcom/camss/camss.c
 +++ b/drivers/media/platform/qcom/camss/camss.c
-@@ -2203,6 +2203,105 @@
+@@ -2203,6 +2203,138 @@
  	},
  };
  
@@ -147,7 +147,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
 +	}, \
 +}
 +
-+static const struct camss_subdev_resources csiphy_res_8350[] __maybe_unused = {
++static const struct camss_subdev_resources csiphy_res_8350[] = {
 +	SM8350_CSIPHY(0),
 +	SM8350_CSIPHY(1),
 +	SM8350_CSIPHY(2),
@@ -174,7 +174,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
 +	}, \
 +}
 +
-+static const struct camss_subdev_resources csid_res_8350[] __maybe_unused = {
++static const struct camss_subdev_resources csid_res_8350[] = {
 +	SM8350_CSID(0, "vfe0", false),
 +	SM8350_CSID(1, "vfe1", false),
 +	SM8350_CSID(2, "vfe2", false),
@@ -218,7 +218,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
 +	}, \
 +}
 +
-+static const struct camss_subdev_resources vfe_res_8350[] __maybe_unused = {
++static const struct camss_subdev_resources vfe_res_8350[] = {
 +	SM8350_VFE(0),
 +	SM8350_VFE(1),
 +	SM8350_VFE(2),
@@ -229,10 +229,43 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
 +#undef SM8350_VFE
 +#undef SM8350_VFE_LITE
 +
++/* Single VFE startup, in ICC kB/s. Raw writes use the real-time HF port. */
++static const struct resources_icc icc_res_sm8350[] = {
++	{
++		.name = "cam_ahb",
++		.icc_bw_tbl.peak = 76800,
++	}, {
++		.name = "cam_hf_0_mnoc",
++		.icc_bw_tbl.avg = 10640000,
++		.icc_bw_tbl.peak = 10640000,
++	}, {
++		.name = "cam_sf_0_mnoc",
++	}, {
++		.name = "cam_sf_icp_mnoc",
++	},
++};
++
++static const struct camss_resources sm8350_resources __maybe_unused = {
++	.version = CAMSS_8350,
++	.pd_name = "top",
++	.pm_clks = {
++		"gcc_axi_hf", "gcc_axi_sf", "slow_ahb_src", "cpas_ahb",
++		"core_ahb", "camnoc_axi", "fast_ahb_src",
++	},
++	.csiphy_res = csiphy_res_8350,
++	.csid_res = csid_res_8350,
++	.vfe_res = vfe_res_8350,
++	.icc_res = icc_res_sm8350,
++	.icc_path_num = ARRAY_SIZE(icc_res_sm8350),
++	.csiphy_num = ARRAY_SIZE(csiphy_res_8350),
++	.csid_num = ARRAY_SIZE(csid_res_8350),
++	.vfe_num = ARRAY_SIZE(vfe_res_8350),
++};
++
  static const struct camss_subdev_resources csiphy_res_8250[] = {
  	/* CSIPHY0 */
  	{
-@@ -2322,6 +2421,7 @@
+@@ -2322,6 +2454,7 @@
  		.interrupt = { "csid0" },
  		.csid = {
  			.id = 0,
@@ -240,7 +273,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
  			.parent_dev_ops = &vfe_parent_dev_ops,
-@@ -2341,6 +2441,7 @@
+@@ -2341,6 +2474,7 @@
  		.interrupt = { "csid1" },
  		.csid = {
  			.id = 1,
@@ -248,7 +281,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
  			.parent_dev_ops = &vfe_parent_dev_ops,
-@@ -2359,6 +2460,7 @@
+@@ -2359,6 +2493,7 @@
  		.interrupt = { "csid2" },
  		.csid = {
  			.id = 2,
@@ -256,7 +289,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.is_lite = true,
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
-@@ -2378,6 +2480,7 @@
+@@ -2378,6 +2513,7 @@
  		.interrupt = { "csid3" },
  		.csid = {
  			.id = 3,
@@ -264,7 +297,19 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.is_lite = true,
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
-@@ -6487,32 +6590,61 @@
+@@ -5935,7 +6071,10 @@
+ static int camss_icc_get(struct camss *camss)
+ {
+ 	const struct resources_icc *icc_res;
+-	int i;
++	unsigned int i;
++
++	if (camss->res->icc_path_num > ARRAY_SIZE(camss->icc_path))
++		return -EINVAL;
+ 
+ 	icc_res = camss->res->icc_res;
+ 
+@@ -6487,32 +6626,61 @@
  
  #define CAMSS_CPU_LATENCY_US	300
  
@@ -339,7 +384,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  	int ret;
  
  #if IS_ENABLED(CONFIG_PM_CLK)
-@@ -6521,20 +6653,18 @@
+@@ -6521,20 +6689,18 @@
  		return ret;
  #endif
  

@@ -73,16 +73,44 @@ def check_power(read, cells):
                 or cells(node, 'camnoc-axi-min-ib-bw') != (3000000000,)):
             raise ValueError('Unexpected Sony CAMNOC clock or bandwidth parameters')
 
+        if (cells(node, 'cam-ahb-num-cases') != (8,)
+                or cells(node, 'cam-ahb-bw-KBps') !=
+                (0, 0, 0, 76800, 0, 76800, 0, 150000, 0, 150000,
+                 0, 300000, 0, 300000, 0, 300000)):
+            raise ValueError('Unexpected Sony CPAS AHB votes')
+
         # Android interconnect IDs differ from the upstream Linux bindings.
         if cells(node, 'interconnects') != (handle('gem_noc'), 2, handle('config_noc'), 0x205):
             raise ValueError('Unexpected camera configuration path')
         mmss, memory = handle('mmss_noc'), handle('mc_virt')
         for bus, name, master in [('rt0', 'cam_hf_0', 15), ('nrt0', 'cam_sf_0', 17),
                                   ('nrt1', 'cam_sf_icp', 16)]:
-            path = symbol(f'level3_{bus}_rd_wr_sum') + '/qcom,axi-port-mnoc'
+            port = symbol(f'level3_{bus}_rd_wr_sum')
+            if ('ib-bw-voting-needed' in read('-p', port)) != (bus == 'rt0'):
+                raise ValueError(f'Unexpected instantaneous bandwidth policy at {port}')
+            path = port + '/qcom,axi-port-mnoc'
             if (read('-ts', path, 'interconnect-names') != [name]
                     or cells(path, 'interconnects') != (mmss, master, memory, 0x200)):
                 raise ValueError(f'Unexpected Sony interconnect at {path}')
+
+        # Follow every raw write to the real-time HF port by phandle.
+        def link(child, parent, merge):
+            path = symbol(child)
+            if (cells(path, 'parent-node') != (handle(parent),)
+                    or cells(path, 'traffic-merge-type') != (merge,)):
+                raise ValueError(f'Unexpected raw write aggregation at {path}')
+
+        link('level2_rt0_wr', 'level3_rt0_rd_wr_sum', 1)
+        for group in (1, 2, 3):
+            link(f'level1_rt0_wr{group}', 'level2_rt0_wr', 0)
+        for i, group in enumerate((3, 3, 2, 1, 2)):
+            suffix = 'pixel_raw' if i < 3 else 'all'
+            leaf = symbol(f'ife{i}_rdi_{suffix}_wr')
+            if (read('-ts', leaf, 'client-name') != [f'ife{i}']
+                    or cells(leaf, 'traffic-transaction-type') != (1,)
+                    or cells(leaf, 'constituent-paths') != (4, 5, 6, 9 if i < 3 else 7)
+                    or cells(leaf, 'parent-node') != (handle(f'level1_rt0_wr{group}'),)):
+                raise ValueError(f'Unexpected raw write route at {leaf}')
 
     check_bus()
     # Sony lists source clocks as well as gates. Rates apply to the sources.
@@ -541,7 +569,7 @@ def main():
             print(' ', label, ' '.join(cmd for cmd, _ in steps))
     if args.base:
         print('PDX215: 4 camera switches and both PM8008 reset routes and 14 LDO margins verified')
-        print('SM8350: CPAS, shared CAMNOC and 4 interconnect paths verified')
+        print('SM8350: CPAS, 5 raw write routes, shared CAMNOC and 4 interconnect paths verified')
         print('SM8350: 6 CSIPHY clock and supply routes, 3 full and 2 Lite VFE/CSID pairs verified')
     print(f'Validated {len(files)} overlay(s) offline')
 

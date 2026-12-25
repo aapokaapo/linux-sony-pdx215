@@ -244,9 +244,28 @@ capture has yet to be measured.
 the slow and fast AHB requests. `tests/camss.py` compiles the Linux
 CAMNOC table and frequency lookup to check the selected rates.
 
-The SM8350 driver still needs validated per-path bandwidth requests
-and a clock policy before activation. These DT entries alone do not
-program the shared registers or select turbo.
+The staged SM8350 resource table groups six PHYs, five CSID/VFE pairs,
+seven shared clocks and four interconnects. It has no device-tree match.
+The RDI stride alignment is 16 bytes, as on SM8250. The stock tree
+routes IFE0–4 raw writes through groups 3, 3, 2, 1 and 2, respectively.
+All five converge on the HF port. Only that port requests instantaneous
+bandwidth among the three memory paths.
+
+| Startup path | Average (kB/s) | Peak (kB/s) |
+| --- | ---: | ---: |
+| cam_ahb | 0 | 76,800 |
+| cam_hf_0_mnoc | 10,640,000 | 10,640,000 |
+| Both SF paths | 0 | 0 |
+
+These are provisional single-VFE startup values. The HF estimate uses
+the [SM8350 VFE startup request](https://github.com/LineageOS/android_kernel_oneplus_sm8350/blob/lineage-24.0/techpack/camera/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/cam_vfe_soc.c#L249-L266)
+of 10,640,000,000 bytes/s. The AHB peak uses the Sony low-SVS
+`cam-ahb-bw-KBps` value directly in Linux ICC units. The
+[OnePlus ICC adapter](https://github.com/LineageOS/android_kernel_oneplus_sm8350/blob/lineage-24.0/techpack/camera/drivers/cam_utils/cam_soc_icc.c#L34-L64)
+divides even the indexed AHB pair by 1,000. Applying that conversion
+to the Sony table would give 76 kB/s. Verify the units on the Xperia
+before enabling this profile. Shared clock rates, bandwidth scaling
+during capture and concurrent streams still need validation.
 
 The CAMSS runtime PM callbacks roll back earlier path votes if a later
 one fails. A failed clock suspend also restores the active votes and

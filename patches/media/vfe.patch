@@ -175,3 +175,11 @@ diff --git a/drivers/media/platform/qcom/camss/camss-vfe.c b/drivers/media/platf
  		return -EINVAL;
  
  	vfe->res = &res->vfe;
+@@ -2044,6 +2061,7 @@
+ 	case CAMSS_8250:
+ 	case CAMSS_8280XP:
+ 	case CAMSS_8300:
++	case CAMSS_8350:
+ 	case CAMSS_845:
+ 	case CAMSS_8550:
+ 	case CAMSS_8650:

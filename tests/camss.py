@@ -18,6 +18,8 @@ offsets = re.findall(r'\.id = (\d+),\n\+\s+\.vfe_offset = (0x[0-9a-f]+),', diff)
 assert offsets == [('0', '0x1200'), ('1', '0x1200'), ('2', '0x200'), ('3', '0x200')]
 
 table = added[added.index('#define SM8350_CSIPHY'):added.index('#undef SM8350_VFE_LITE')]
+table += '\n' + added[added.index('static const struct resources_icc icc_res_sm8350'):
+                      added.index('\n};', added.index('static const struct camss_resources sm8350_resources')) + 3]
 stub = r'''
 #include <assert.h>
 #include <errno.h>
@@ -49,7 +51,33 @@ static int csiphy_ops_sm8350, csiphy_formats_sdm845;
 #define __iomem
 #define ERR_PTR(n) ((void *)(intptr_t)(n))
 #define IS_ERR_OR_NULL(p) (!(p) || (uintptr_t)(p) >= (uintptr_t)-4095)
-struct camss { void *base[5]; struct device *dev; };
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
+#define CAMSS_8350 8350
+#define IS_ERR(p) ((intptr_t)(p)<0)
+#define PTR_ERR(p) ((intptr_t)(p))
+struct resources_icc { const char *name; struct { unsigned avg, peak; } icc_bw_tbl; };
+struct camss_resources {
+    int version;
+    const char *pd_name, *pm_clks[17];
+    const struct camss_subdev_resources *csiphy_res, *csid_res, *vfe_res;
+    const struct resources_icc *icc_res;
+    unsigned icc_path_num, csiphy_num, csid_num, vfe_num;
+};
+struct camss {
+    void *base[5];
+    struct device *dev;
+    const struct camss_resources *res;
+    void *icc_path[4];
+};
+static int get_calls, fail_get;
+static void *devm_of_icc_get(struct device *d, const char *name)
+{
+    static const char *names[] = {"cam_ahb", "cam_hf_0_mnoc", "cam_sf_0_mnoc", "cam_sf_icp_mnoc"};
+    (void)d;
+    assert(get_calls < 4 && !strcmp(names[get_calls], name));
+    get_calls++;
+    return fail_get == get_calls ? ERR_PTR(-EAGAIN) : &get_calls;
+}
 struct parent_dev_ops { void *(*get_base_address)(struct camss *, int); };
 struct csid_subdev_resources {
     const struct parent_dev_ops *parent_dev_ops;
@@ -98,6 +126,29 @@ static const struct parent_dev_ops vfe_parent_dev_ops = {parent};
 test = r'''
 int main(void)
 {
+    struct camss_resources r = sm8350_resources;
+    struct camss bus = {.res = &r};
+    const char *names[] = {"gcc_axi_hf", "gcc_axi_sf", "slow_ahb_src", "cpas_ahb",
+                           "core_ahb", "camnoc_axi", "fast_ahb_src"};
+    assert(r.version == CAMSS_8350 && !strcmp(r.pd_name, "top"));
+    assert(r.csiphy_num == 6 && r.csiphy_res == csiphy_res_8350);
+    assert(r.csid_num == 5 && r.csid_res == csid_res_8350);
+    assert(r.vfe_num == 5 && r.vfe_res == vfe_res_8350);
+    for (unsigned i=0; i<ARRAY_SIZE(names); i++)
+        assert(!strcmp(r.pm_clks[i], names[i]));
+    assert(!r.pm_clks[7] && r.icc_path_num == 4);
+    for (int i=0; i<4; i++) {
+        assert(r.icc_res[i].icc_bw_tbl.avg == (i==1 ? 10640000 : 0));
+        assert(r.icc_res[i].icc_bw_tbl.peak == (i==1 ? 10640000 : i==0 ? 76800 : 0));
+    }
+    for (fail_get=0; fail_get<=4; fail_get++) {
+        get_calls = 0;
+        assert(camss_icc_get(&bus) == (fail_get ? -EAGAIN : 0));
+        assert(get_calls == (fail_get ? fail_get : 4));
+    }
+    r.icc_path_num++;
+    get_calls = 0;
+    assert(camss_icc_get(&bus) == -EINVAL && !get_calls);
     static unsigned char windows[5][0xd000];
     struct camss cam = {0};
     struct parent_dev_ops ops = {parent};
@@ -357,11 +408,13 @@ with tempfile.TemporaryDirectory() as tmp:
     core = (work / 'camss-csid.c').read_text()
     start = core.index('static int csid_set_clock_rates(')
     clocks = core[start:core.index('\n}', start) + 2]
+    platform = (work / 'camss.c').read_text()
+    start = platform.index('static int camss_icc_get(')
+    acquire = platform[start:platform.index('\n}', start) + 2]
     exe = work / 'camss'
     subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-o', exe],
-                   input=stub + table + clocks + helper + test, text=True, check=True)
+                   input=stub + table + acquire + clocks + helper + test, text=True, check=True)
     subprocess.run([exe], check=True)
-    platform = (work / 'camss.c').read_text()
     start = platform.index('static int camss_vote_path(')
     pm = platform[start:platform.index('static const struct dev_pm_ops camss_pm_ops', start)]
     for enabled in (0, 1):
@@ -369,5 +422,6 @@ with tempfile.TemporaryDirectory() as tmp:
                         '-x', 'c', '-', '-o', exe],
                        input=pm_stub + pm + pm_test, text=True, check=True)
         subprocess.run([exe], check=True)
+print('SM8350: seven PM clocks, four ICC votes, lookup failures and path bounds OK')
 print('CAMSS runtime PM: 0–4 interconnects, clock failures and vote rollback OK')
 print('CAMSS: six PHY and five CSID/VFE pairs, clock errors, named CSID, 4 Titan 480 and 5 Titan 580 windows and parent errors OK')
