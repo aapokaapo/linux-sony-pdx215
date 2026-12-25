@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Exercise the camera checks with synthetic data, without vendor firmware."""
+from pathlib import Path
+import runpy
+import unittest
+
+root = Path(__file__).resolve().parents[1]
+script = root / 'scripts/check-camera.py'
+camera = runpy.run_path(str(script if script.exists() else root.parent / 'tools/check-camera.py'))
+
+
+class Camera(unittest.TestCase):
+    def setUp(self):
+        self.tree = {}
+        for n, irq in enumerate([477, 478, 479, 448, 122, 89]):
+            self.block(f'csiphy{n}', 'csiphy-v1.2.3', (0xac6a000 + n * 8192, 8192), irq)
+        for suffix, start, csid, spi in [
+            ('0', 0xacb4000, 0xacb5200, 465),
+            ('1', 0xacc3000, 0xacc4200, 467),
+            ('2', 0xacef000, 0xacf0200, 641),
+            ('-lite0', 0xacd9000, 0xacd9200, 469),
+            ('-lite1', 0xacdb200, 0xacdb400, 360),
+        ]:
+            lite = suffix.startswith('-lite')
+            version = '-lite580' if lite else '580'
+            regs = (start, 0x2200) if lite else (start, 0xd000, 0xac42000, 0x8000)
+            self.block('ife' + suffix, 'vfe' + version, regs, spi)
+            self.block('csid' + suffix, 'csid' + version, (csid, 4096), spi - 1)
+
+    def block(self, name, compatible, regs, spi):
+        self.tree['/soc/qcom,' + name] = {
+            'compatible': ['qcom,' + compatible], 'status': ['ok'],
+            'reg': regs, 'interrupts': (0, spi, 1),
+        }
+
+    def check(self):
+        camera['check_pipeline'](lambda fmt, n, p: self.tree[n][p],
+                                 lambda n, p: self.tree[n][p])
+
+    def test_layout(self):
+        self.check()
+        for name, prop, value in [
+            ('csid2', 'reg', (0xacef200, 4096)),
+            ('ife2', 'compatible', ['qcom,vfe-lite580']),
+            ('ife0', 'reg', (0xacb4000, 0xd000)),
+            ('csid-lite0', 'interrupts', (0, 469, 1)),
+            ('csiphy5', 'status', ['disabled']),
+        ]:
+            with self.subTest(name=name):
+                node = self.tree['/soc/qcom,' + name]
+                old, node[prop] = node[prop], value
+                with self.assertRaises(ValueError):
+                    self.check()
+                node[prop] = old
+
+    def test_rails(self):
+        props = {'cam_vio-supply': (12,), 'cam-vreg-name': ['cam_vio']}
+        def resolve(targets):
+            return camera['supplies'](lambda fmt, n, *p: props[p[0]] if p else list(props),
+                                      lambda n, p: props[p], '/module', targets)
+        expected = {'cam_vio-supply': '/regulator'}
+        self.assertEqual(resolve({12: '/regulator'}), expected)
+        props['cam_vio-supply'] = (27,)
+        self.assertEqual(resolve({27: '/regulator'}), expected)
+        for targets in ({}, {27: None}):
+            with self.assertRaises(ValueError):
+                resolve(targets)
+        del props['cam_vio-supply']
+        with self.assertRaises(ValueError):
+            resolve({27: '/regulator'})
+
+
+if __name__ == '__main__':
+    unittest.main()

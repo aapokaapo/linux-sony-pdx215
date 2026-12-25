@@ -72,15 +72,18 @@ control pins idle during bring-up. CCI carries control transactions.
 Image capture also requires the CSI PHY, CSID and VFE pipeline in CAMSS.
 
 The two inspected Sony overlays agree on these module descriptions.
-The address column uses Sony’s original encoding. Verify the conversion before assigning Linux I2C addresses.
+[Sony's CCI implementation](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/kernel-modules/camera-kernel-module/sony_camera/sony_camera.c#L1360)
+shifts the address right by one. Use the resulting seven-bit address in
+Linux. The ID read uses a two-byte register address and either one byte
+or two bytes in big-endian order for the response.
 
-| Module | CCI.master | Sony address | ID register | Expected ID | Reset GPIO |
-| --- | --- | --- | --- | --- | --- |
-| SEM12BC2 | 0.0 | 0x34 | 0x16 | 0x0557 | 17 |
-| LGI12BS0 | 0.1 | 0x20 | 0x16 | 0x0663 | 16 |
-| SUN08BS0 | 1.0 | 0x20 | 0x19 | 0x09 | 106 |
-| SEM12BS7 | 1.1 | 0x20 | 0x16 | 0x0363 | 117 |
-| SUNHQCN1 | 1.0 | 0x34 | 0x01 | 0x31 | 158 |
+| Module | CCI.master | Sony address | Linux I2C | ID register | Expected ID | Reset GPIO |
+| --- | --- | --- | --- | --- | --- | --- |
+| SEM12BC2 | 0.0 | 0x34 | 0x1a | 0x16 | 0x0557 | 17 |
+| LGI12BS0 | 0.1 | 0x20 | 0x10 | 0x16 | 0x0663 | 16 |
+| SUN08BS0 | 1.0 | 0x20 | 0x10 | 0x19 | 0x09 | 106 |
+| SEM12BS7 | 1.1 | 0x20 | 0x10 | 0x16 | 0x0363 | 117 |
+| SUNHQCN1 | 1.0 | 0x34 | 0x1a | 0x01 | 0x31 | 158 |
 
 Use `python3 scripts/check-camera.py first.dtbo second.dtbo` with local
 unpacked Sony overlays containing symbols. The tool uses `fdtget` and
@@ -88,6 +91,29 @@ compares module routes, IDs, GPIO maps, 24 MHz master clocks and power
 sequences offline. It never accesses the phone. For example, SEM12BS7
 changes reset before starting its clock. The other four start the clock
 first. Do not apply a shared power sequence to all five modules.
+
+To inspect the final supply references and capture resources, supply
+the matching Sony base DTB with symbols. Each overlay is applied
+independently to a temporary file with `fdtoverlay`.
+
+```sh
+python3 scripts/check-camera.py --base base.dtb first.dtbo second.dtbo
+```
+
+Compare provider paths across overlays because merging relocates
+phandles. Both PM8008 chips and the SLG51000 appear on I2C13. Modules
+0, 2, 3 and 4 share PM8008i L7 for I/O. Module 1 uses PM8008j L7.
+Module 4 also uses SLG51000 LDO1, LDO3 and LDO5. A driver must account
+for other consumers when disabling rails. This check covers direct
+references, not voltage, sequencing delays or electrical availability.
+
+The Sony SM8350 capture layout has six CSIPHY v1.2.3 blocks. Each of
+the three full VFE580 blocks contains CSID at offset 0x1200 and lists
+the same additional range at 0xac42000 (size 0x8000). Each of the two
+Lite blocks contains CSID at offset 0x200. Map nested registers through
+the parent and avoid reserving the shared range three times. The third
+full block cannot use the SM8250 index-based Lite classification.
+These are offline checks only. The kernel does not enable SM8350 CAMSS.
 
 The 100 kHz bus setting is a conservative starting point for later
 identification. Sony uses a 37.5 MHz CCI source with board-specific
