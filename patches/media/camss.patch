@@ -114,7 +114,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss-csid.h b/drivers/media/plat
 diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
 --- a/drivers/media/platform/qcom/camss/camss.c
 +++ b/drivers/media/platform/qcom/camss/camss.c
-@@ -2203,6 +2203,60 @@
+@@ -2203,6 +2203,104 @@
  	},
  };
  
@@ -172,10 +172,54 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
 +
 +#undef SM8350_CSID
 +
++/*
++ * Titan 580 reuses the 480 write bus and top IRQ registers for raw RDI.
++ * Keep these local gates separate from the shared CAMNOC dependencies.
++ */
++#define SM8350_VFE(n) { \
++	.clock = { "vfe" #n "_ahb", "vfe" #n "_areg", "vfe" #n, "vfe" #n "_axi" }, \
++	.clock_rate = { { 0 }, { 0 }, { 338000000, 475000000, 600000000, 720000000 } }, \
++	.reg = { "vfe" #n }, \
++	.interrupt = { "vfe" #n }, \
++	.vfe = { \
++		.line_num = 3, \
++		.has_pd = true, \
++		.pd_name = "ife" #n, \
++		.hw_ops = &vfe_ops_480, \
++		.formats_rdi = &vfe_formats_rdi_845, \
++		.formats_pix = &vfe_formats_pix_845, \
++	}, \
++}
++
++#define SM8350_VFE_LITE(n) { \
++	.clock = { "vfe_lite_ahb", "vfe_lite_axi", "vfe_lite" }, \
++	.clock_rate = { { 0 }, { 0 }, { 400000000, 480000000 } }, \
++	.reg = { "vfe_lite" #n }, \
++	.interrupt = { "vfe_lite" #n }, \
++	.vfe = { \
++		.is_lite = true, \
++		.line_num = 4, \
++		.hw_ops = &vfe_ops_480, \
++		.formats_rdi = &vfe_formats_rdi_845, \
++		.formats_pix = &vfe_formats_pix_845, \
++	}, \
++}
++
++static const struct camss_subdev_resources vfe_res_8350[] __maybe_unused = {
++	SM8350_VFE(0),
++	SM8350_VFE(1),
++	SM8350_VFE(2),
++	SM8350_VFE_LITE(0),
++	SM8350_VFE_LITE(1),
++};
++
++#undef SM8350_VFE
++#undef SM8350_VFE_LITE
++
  static const struct camss_subdev_resources csiphy_res_8250[] = {
  	/* CSIPHY0 */
  	{
-@@ -2322,6 +2376,7 @@
+@@ -2322,6 +2420,7 @@
  		.interrupt = { "csid0" },
  		.csid = {
  			.id = 0,
@@ -183,7 +227,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
  			.parent_dev_ops = &vfe_parent_dev_ops,
-@@ -2341,6 +2396,7 @@
+@@ -2341,6 +2440,7 @@
  		.interrupt = { "csid1" },
  		.csid = {
  			.id = 1,
@@ -191,7 +235,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
  			.parent_dev_ops = &vfe_parent_dev_ops,
-@@ -2359,6 +2415,7 @@
+@@ -2359,6 +2459,7 @@
  		.interrupt = { "csid2" },
  		.csid = {
  			.id = 2,
@@ -199,7 +243,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.is_lite = true,
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
-@@ -2378,6 +2435,7 @@
+@@ -2378,6 +2479,7 @@
  		.interrupt = { "csid3" },
  		.csid = {
  			.id = 3,

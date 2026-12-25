@@ -179,15 +179,26 @@ now abort decoder startup before the IRQ or register access.
 Run `python3 tests/camss.py` with the pinned kernel checkout to test
 the decoder descriptors, clock errors and simulated register windows.
 The disabled CAMSS node describes the local gates and power domains.
-The VFE driver resources, shared bus dependencies, Titan 580 top
-configuration and device-tree match remain open. No frames have been
-captured on hardware.
+The staged `vfe_res_8350` table pairs all five VFEs with their
+decoders in hardware order. Each full VFE has its own power domain
+and local core rates of 338, 475, 600 and 720 MHz. Both Lite blocks
+share gates with 400 and 480 MHz core rates. The raw path uses the
+480 write bus and top IRQ layout from the SM8350 reference.
 
-The full VFE580 uses three raw data interfaces (RDI) with bus clients
-23–25 and completion groups 11–13. Lite uses four with clients and
-groups 0–3. The IRQ handler limits dispatch to the configured lines.
-Run `python3 tests/vfe.py` with the pinned kernel checkout to test
-buffer address registers, IRQ masks and late completions in memory.
+| VFE | Raw lines per block | Bus clients | Completion groups |
+| --- | --- | --- | --- |
+| Full 0–2 | 3 | 23–25 | 11–13 |
+| Lite 0–1 | 4 | 0–3 | 0–3 |
+
+Stopping a line now disables its write master, clears the active
+buffer count and removes the channel mapping under one output lock.
+A late completion cannot consume the buffer waiting for queue cleanup
+after stop. Run `python3 tests/vfe.py` with the pinned kernel checkout
+to exercise register offsets, frame stride, buffer rotation, IRQ masks
+and shutdown with simulated registers.
+
+Shared bus dependencies, Titan 580 top configuration and the SM8350
+device-tree match remain open. No frames have been captured on hardware.
 The SM8350 reference uses the Lite 48x table for Lite 580. Its full
 VFE580 has a distinct top configuration. The RDI1 mux shift in that
 table alone does not establish a need to write the mux during raw capture.
@@ -261,8 +272,8 @@ controls. The final power release drops the clocks and runtime PM
 before releasing the last supply vote. A failed supply release is
 retried before the next vote.
 
-The receiver and decoder tables are staged without an SM8350 driver
-match. The capture pipeline still lacks VFE operations and sensor links.
+The receiver, decoder and VFE tables are staged without an SM8350
+driver match. Sensor links and physical DMA validation remain open.
 Camera capture stays disabled. Before enabling it, validate regulator
 and clock dependencies, reset behavior, interrupt masks and the computed
 settle count against measured link timing. The C-PHY modes remain

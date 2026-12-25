@@ -17,7 +17,7 @@ assert 'csid->base = csid_map_registers(csid, pdev, res);' in added
 offsets = re.findall(r'\.id = (\d+),\n\+\s+\.vfe_offset = (0x[0-9a-f]+),', diff)
 assert offsets == [('0', '0x1200'), ('1', '0x1200'), ('2', '0x200'), ('3', '0x200')]
 
-table = added[added.index('#define SM8350_CSIPHY'):added.index('#undef SM8350_CSID')]
+table = added[added.index('#define SM8350_CSIPHY'):added.index('#undef SM8350_VFE_LITE')]
 stub = r'''
 #include <assert.h>
 #include <errno.h>
@@ -57,12 +57,18 @@ struct csid_subdev_resources {
     int id, is_lite, frame_sync_en;
     int *hw_ops, *formats;
 };
+static int vfe_ops_480, vfe_formats_rdi_845, vfe_formats_pix_845;
 struct camss_subdev_resources {
     const char *reg[1];
     struct csid_subdev_resources csid;
     struct { const char *supply; int init_load_uA; } regulators[2];
-    const char *clock[2], *interrupt[1];
-    unsigned clock_rate[2][1];
+    const char *clock[5], *interrupt[1];
+    unsigned clock_rate[4][5];
+    struct {
+        int line_num, has_pd, is_lite;
+        const char *pd_name;
+        int *hw_ops, *formats_rdi, *formats_pix;
+    } vfe;
     struct { int id; int *hw_ops, *formats; } csiphy;
 };
 struct csid_device {
@@ -115,6 +121,24 @@ int main(void)
         assert(r->csiphy.formats == &csiphy_formats_sdm845);
     }
 
+    _Static_assert(sizeof(vfe_res_8350)/sizeof(vfe_res_8350[0]) == 5, "VFE count");
+    for (int i = 0; i < 5; i++) {
+        const struct camss_subdev_resources *r = &vfe_res_8350[i];
+        const int lite = i >= 3;
+        const unsigned full_rates[] = {338000000, 475000000, 600000000, 720000000, 0};
+        const unsigned lite_rates[] = {400000000, 480000000, 0, 0, 0};
+        char name[24], domain[16];
+        snprintf(name, sizeof(name), lite ? "vfe_lite%d" : "vfe%d", lite ? i-3 : i);
+        snprintf(domain, sizeof(domain), "ife%d", i);
+        assert(!strcmp(r->reg[0], name) && !strcmp(r->interrupt[0], name));
+        assert(r->vfe.line_num == (lite ? 4 : 3) && r->vfe.is_lite == lite);
+        assert(r->vfe.is_lite == csid_res_8350[i].csid.is_lite);
+        assert(r->vfe.has_pd == !lite);
+        assert(lite ? !r->vfe.pd_name : !strcmp(r->vfe.pd_name, domain));
+        assert(r->vfe.hw_ops == &vfe_ops_480 && r->vfe.formats_rdi == &vfe_formats_rdi_845);
+        assert(!strcmp(r->clock[2], lite ? "vfe_lite" : name));
+        assert(!memcmp(r->clock_rate[2], lite ? lite_rates : full_rates, sizeof(full_rates)));
+    }
     _Static_assert(sizeof(csid_res_8350)/sizeof(csid_res_8350[0]) == 5, "CSID count");
     for (int i = 0; i < 5; i++) {
         const struct camss_subdev_resources *r = &csid_res_8350[i];
@@ -187,4 +211,4 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-o', exe],
                    input=stub + table + clocks + helper + test, text=True, check=True)
     subprocess.run([exe], check=True)
-print('CAMSS: six PHY and five CSID descriptors, clock errors, named CSID, 4 Titan 480 and 5 Titan 580 windows and parent errors OK')
+print('CAMSS: six PHY and five CSID/VFE pairs, clock errors, named CSID, 4 Titan 480 and 5 Titan 580 windows and parent errors OK')

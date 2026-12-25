@@ -49,7 +49,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss-vfe.c b/drivers/media/platf
  	const struct vfe_hw_ops *ops = vfe->res->hw_ops;
  	struct camss_buffer *ready_buf;
  	struct vfe_output *output;
-@@ -442,12 +443,17 @@
+@@ -442,12 +443,20 @@
  
  	spin_lock_irqsave(&vfe->output_lock, flags);
  
@@ -66,10 +66,86 @@ diff --git a/drivers/media/platform/qcom/camss/camss-vfe.c b/drivers/media/platf
 -	output = &vfe->line[vfe->wm_output_map[wm]].output;
 +	line = &vfe->line[id];
 +	output = &line->output;
++
++	if (output->state != VFE_OUTPUT_ON || output->gen2.active_num <= 0)
++		goto out_unlock;
  
  	ready_buf = output->buf[0];
  	if (!ready_buf) {
-@@ -1828,7 +1834,7 @@
+@@ -774,7 +783,33 @@
+ 	}
+ }
+ 
++static void vfe_release_output_locked(struct vfe_line *line)
++{
++	struct vfe_device *vfe = to_vfe(line);
++	struct vfe_output *output = &line->output;
++	unsigned int i;
++
++	lockdep_assert_held(&vfe->output_lock);
++
++	for (i = 0; i < output->wm_num; i++)
++		vfe_release_wm(vfe, output->wm_idx[i]);
++
++	output->state = VFE_OUTPUT_OFF;
++}
++
+ int vfe_put_output(struct vfe_line *line)
++{
++	struct vfe_device *vfe = to_vfe(line);
++	unsigned long flags;
++
++	spin_lock_irqsave(&vfe->output_lock, flags);
++	vfe_release_output_locked(line);
++	spin_unlock_irqrestore(&vfe->output_lock, flags);
++
++	return 0;
++}
++
++static void vfe_disable_output(struct vfe_line *line)
+ {
+ 	struct vfe_device *vfe = to_vfe(line);
+ 	struct vfe_output *output = &line->output;
+@@ -782,27 +817,11 @@
+ 	unsigned int i;
+ 
+ 	spin_lock_irqsave(&vfe->output_lock, flags);
+-
+-	for (i = 0; i < output->wm_num; i++)
+-		vfe_release_wm(vfe, output->wm_idx[i]);
+-
+-	output->state = VFE_OUTPUT_OFF;
+-
+-	spin_unlock_irqrestore(&vfe->output_lock, flags);
+-	return 0;
+-}
+-
+-static void vfe_disable_output(struct vfe_line *line)
+-{
+-	struct vfe_device *vfe = to_vfe(line);
+-	struct vfe_output *output = &line->output;
+-	unsigned long flags;
+-	unsigned int i;
+-
+-	spin_lock_irqsave(&vfe->output_lock, flags);
+ 	for (i = 0; i < output->wm_num; i++)
+ 		vfe->res->hw_ops->vfe_wm_stop(vfe, output->wm_idx[i]);
+ 	output->gen2.active_num = 0;
++	/* Detach before a late completion or queue operation can enter. */
++	vfe_release_output_locked(line);
+ 	spin_unlock_irqrestore(&vfe->output_lock, flags);
+ }
+ 
+@@ -818,8 +837,6 @@
+ 	int ret = 0;
+ 
+ 	vfe_disable_output(line);
+-
+-	vfe_put_output(line);
+ 
+ 	mutex_lock(&vfe->stream_lock);
+ 
+@@ -1828,7 +1845,7 @@
  	int i, j;
  	int ret;
  
