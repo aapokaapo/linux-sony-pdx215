@@ -269,3 +269,9 @@ Confirm an independent wake source before attempting system suspend.
 After resume, check suspend_stats, the wake IRQ, storage, wireless links,
 watchdog, display and sound. An alarm interrupt while awake alone does
 not establish deep sleep support.
+
+An XQ-BC52 development build registered rtc0 and delivered the expected
+interrupt for a five-second relative alarm while awake. A separate s2idle
+attempt ended in an unexpected reboot. No cause was recorded. Avoid
+automatic suspend pending successful staged PM tests and verified wake.
+Display blanking can be tested independently of system suspend.
