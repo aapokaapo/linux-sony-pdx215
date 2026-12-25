@@ -194,10 +194,11 @@ vfes = ['vfe0', 'vfe1', 'vfe2', 'vfe_lite0', 'vfe_lite1']
 windows = [(0xac6a000 + i * 0x2000, 0x2000) for i in range(6)]
 windows += [(0xacb4000, 0xd000), (0xacc3000, 0xd000), (0xacef000, 0xd000),
             (0xacd9000, 0x2200), (0xacdb200, 0x2200)]
-expect(receiver, 'reg-names', ' '.join(phys + vfes), 's')
+windows += [(0xac40000, 0x1000), (0xac42000, 0x8000)]
+expect(receiver, 'reg-names', ' '.join(phys + vfes + ['cpas_top', 'camnoc']), 's')
 expect(receiver, 'reg', ' '.join(f'0 {base:x} 0 {size:x}' for base, size in windows))
-irqs = [477, 478, 479, 448, 122, 89, 465, 467, 641, 469, 360, 464, 466, 640, 468, 359]
-expect(receiver, 'interrupt-names', ' '.join(phys + vfes + [f'csid{i}' for i in range(5)]), 's')
+irqs = [477, 478, 479, 448, 122, 89, 465, 467, 641, 469, 360, 464, 466, 640, 468, 359, 459]
+expect(receiver, 'interrupt-names', ' '.join(phys + vfes + [f'csid{i}' for i in range(5)] + ['camnoc']), 's')
 expect(receiver, 'interrupts', ' '.join(f'0 {irq:x} 1' for irq in irqs))
 gates = {}
 for i, name in enumerate(phys):
@@ -208,10 +209,19 @@ for i in range(3):
         if suffix is not None:
             gates[f'vfe{i}' + suffix] = 38 + 9 * i + j
 gates.update(vfe_lite_ahb=64, vfe_lite_axi=65, vfe_lite=66, vfe_lite_cphy_rx=68, vfe_lite_csid=69)
+gates.update(slow_ahb_src=118, cpas_ahb=13, core_ahb=12, camnoc_axi=5, fast_ahb_src=33)
+gate_ids = {name: f'{cam} {gate:x}' for name, gate in gates.items()}
+gcc = get('/soc@0/clock-controller@100000', 'phandle')
+gate_ids.update(gcc_axi_hf=f'{gcc} 15', gcc_axi_sf=f'{gcc} 16')
 gate_names = subprocess.check_output(['fdtget', '-ts', dt, receiver, 'clock-names'], text=True).split()
-if len(gate_names) != len(gates) or set(gate_names) != gates.keys():
+if len(gate_names) != len(gate_ids) or set(gate_names) != gate_ids.keys():
     raise ValueError('Missing or duplicate CAMSS gate')
-expect(receiver, 'clocks', ' '.join(f'{cam} {gates[name]:x}' for name in gate_names))
+expect(receiver, 'clocks', ' '.join(gate_ids[name] for name in gate_names))
+gem, config, mmss, memory = (get('/soc@0/interconnect@' + addr, 'phandle')
+                             for addr in ('9100000', '1500000', '1740000', '1580000'))
+expect(receiver, 'interconnect-names', 'cam_ahb cam_hf_0_mnoc cam_sf_0_mnoc cam_sf_icp_mnoc', 's')
+paths = [f'{gem} 2 0 {config} 7 0'] + [f'{mmss} {n} 0 {memory} 1 0' for n in (0, 2, 1)]
+expect(receiver, 'interconnects', ' '.join(paths))
 for rail, number, low, high in [('phy', 5, 880000, 888000), ('pll', 6, 1200000, 1208000)]:
     regulator = f'/soc@0/rsc@18200000/regulators-0/ldo{number}'
     expect(receiver, f'vdda-{rail}-supply', get(regulator, 'phandle'))

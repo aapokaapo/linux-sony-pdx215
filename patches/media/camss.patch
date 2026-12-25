@@ -251,3 +251,111 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.is_lite = true,
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
+@@ -6487,32 +6589,61 @@
+ 
+ #define CAMSS_CPU_LATENCY_US	300
+ 
++static int camss_vote_path(struct camss *camss, int index, bool active)
++{
++	const struct icc_bw_tbl *bw = &camss->res->icc_res[index].icc_bw_tbl;
++
++	return icc_set_bw(camss->icc_path[index], active ? bw->avg : 0,
++			  active ? bw->peak : 0);
++}
++
++static void camss_restore_paths(struct camss *camss, int count, bool active)
++{
++	while (count--)
++		if (camss_vote_path(camss, count, active))
++			dev_err(camss->dev, "Failed to restore ICC path %d\n", count);
++}
++
++/* icc_set_bw() restores the failed path. Undo the preceding paths too. */
++static int camss_vote_paths(struct camss *camss, bool active)
++{
++	int i, ret;
++
++	for (i = 0; i < camss->res->icc_path_num; i++) {
++		ret = camss_vote_path(camss, i, active);
++		if (ret) {
++			camss_restore_paths(camss, i, !active);
++			return ret;
++		}
++	}
++
++	return 0;
++}
++
+ static int __maybe_unused camss_runtime_suspend(struct device *dev)
+ {
+ 	struct camss *camss = dev_get_drvdata(dev);
+-	int i;
+ 	int ret;
+ 
+-	for (i = 0; i < camss->res->icc_path_num; i++) {
+-		ret = icc_set_bw(camss->icc_path[i], 0, 0);
+-		if (ret)
+-			return ret;
+-	}
+-
++	ret = camss_vote_paths(camss, false);
++	if (ret)
++		return ret;
++
++#if IS_ENABLED(CONFIG_PM_CLK)
++	ret = pm_clk_suspend(dev);
++	if (ret) {
++		camss_restore_paths(camss, camss->res->icc_path_num, true);
++		return ret;
++	}
++#endif
+ 	cpu_latency_qos_remove_request(&camss->cpu_latency);
+ 
+-#if IS_ENABLED(CONFIG_PM_CLK)
+-	return pm_clk_suspend(dev);
+-#else
+ 	return 0;
+-#endif
+ }
+ 
+ static int __maybe_unused camss_runtime_resume(struct device *dev)
+ {
+ 	struct camss *camss = dev_get_drvdata(dev);
+-	const struct resources_icc *icc_res = camss->res->icc_res;
+-	int i;
+ 	int ret;
+ 
+ #if IS_ENABLED(CONFIG_PM_CLK)
+@@ -6521,20 +6652,18 @@
+ 		return ret;
+ #endif
+ 
+-	cpu_latency_qos_add_request(&camss->cpu_latency,
+-				    CAMSS_CPU_LATENCY_US);
+-
+-	for (i = 0; i < camss->res->icc_path_num; i++) {
+-		ret = icc_set_bw(camss->icc_path[i],
+-				 icc_res[i].icc_bw_tbl.avg,
+-				 icc_res[i].icc_bw_tbl.peak);
+-		if (ret) {
+-			cpu_latency_qos_remove_request(&camss->cpu_latency);
+-			return ret;
+-		}
+-	}
+-
+-	return 0;
++	cpu_latency_qos_add_request(&camss->cpu_latency, CAMSS_CPU_LATENCY_US);
++
++	ret = camss_vote_paths(camss, true);
++	if (ret) {
++		cpu_latency_qos_remove_request(&camss->cpu_latency);
++#if IS_ENABLED(CONFIG_PM_CLK)
++		if (pm_clk_suspend(dev))
++			dev_err(dev, "Failed to suspend CAMSS clocks\n");
++#endif
++	}
++
++	return ret;
+ }
+ 
+ static const struct dev_pm_ops camss_pm_ops = {

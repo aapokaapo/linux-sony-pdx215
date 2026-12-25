@@ -197,10 +197,157 @@ int main(void)
     assert(parent_calls == 11 && named_calls == 2);
 }
 '''
+pm_stub = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <errno.h>
+#define __maybe_unused
+#define IS_ENABLED(config) (config)
+#define CAMSS_CPU_LATENCY_US 100
+#define dev_get_drvdata(d) ((d)->camss)
+#define dev_err(...) (errors++)
+struct icc_bw_tbl { unsigned avg, peak; };
+struct resources_icc { struct icc_bw_tbl icc_bw_tbl; };
+struct resources { int icc_path_num; struct resources_icc icc_res[4]; };
+struct camss { struct resources *res; int icc_path[4], cpu_latency; };
+struct device { struct camss *camss; };
+static int errors, fail_at, fail_again, calls, clk_error, clocks, active[4];
+static int icc_set_bw(int path, unsigned avg, unsigned peak)
+{
+    assert(path>=0 && path<4);
+    assert(!CONFIG_PM_CLK || clocks);
+    assert((!avg && !peak) || (avg==10+path && peak==20+path));
+    calls++;
+    if (calls==fail_at || calls==fail_again)
+        return -EIO;
+    active[path] = !!peak;
+    return 0;
+}
+#define cpu_latency_qos_add_request(p,n) do { assert(!*(p)); *(p)=(n); } while (0)
+#define cpu_latency_qos_remove_request(p) do { assert(*(p)); *(p)=0; } while (0)
+#if CONFIG_PM_CLK
+static int pm_clk_resume(struct device *d)
+{
+    assert(!clocks);
+    if (clk_error) return -EBUSY;
+    clocks = 1;
+    return 0;
+}
+static int pm_clk_suspend(struct device *d)
+{
+    assert(clocks);
+    if (clk_error) return -EBUSY;
+    clocks = 0;
+    return 0;
+}
+#endif
+'''
+pm_test = r'''
+static void check(struct camss *c, int on)
+{
+    assert(c->cpu_latency == on * CAMSS_CPU_LATENCY_US);
+    assert(clocks == on * CONFIG_PM_CLK);
+    for (int i=0; i<4; i++)
+        assert(active[i] == (on && i<c->res->icc_path_num));
+}
+int main(void)
+{
+    struct resources res = {0};
+    struct camss cam = {.res=&res, .icc_path={0,1,2,3}};
+    struct device dev = {&cam};
+    for (int i=0; i<4; i++)
+        res.icc_res[i].icc_bw_tbl = (struct icc_bw_tbl){10+i,20+i};
+    for (int count=0; count<=4; count++) {
+        res.icc_path_num = count;
+        for (int i=1; i<=count; i++) {
+            calls = 0;
+            fail_at = i;
+            assert(camss_runtime_resume(&dev)==-EIO);
+            assert(calls==2*i-1);
+            check(&cam, 0);
+        }
+        fail_at = 0;
+        if (CONFIG_PM_CLK) {
+            clk_error = 1;
+            assert(camss_runtime_resume(&dev)==-EBUSY);
+            check(&cam, 0);
+            clk_error = 0;
+        }
+        assert(!camss_runtime_resume(&dev));
+        check(&cam, 1);
+        for (int i=1; i<=count; i++) {
+            calls = 0;
+            fail_at = i;
+            assert(camss_runtime_suspend(&dev)==-EIO);
+            assert(calls==2*i-1);
+            check(&cam, 1);
+        }
+        fail_at = 0;
+        if (CONFIG_PM_CLK) {
+            clk_error = 1;
+            assert(camss_runtime_suspend(&dev)==-EBUSY);
+            check(&cam, 1);
+            clk_error = 0;
+        }
+        assert(!camss_runtime_suspend(&dev));
+        check(&cam, 0);
+    }
+    assert(!errors && !clk_error);
+    calls = 0;
+    fail_at = 4;
+    fail_again = 5;
+    assert(camss_runtime_resume(&dev)==-EIO);
+    assert(errors==1 && calls==7 && !active[0] && !active[1] && active[2]);
+    assert(!clocks && !cam.cpu_latency);
+    fail_at = fail_again = 0;
+    assert(!camss_runtime_resume(&dev));
+    assert(!camss_runtime_suspend(&dev));
+    check(&cam, 0);
+}
+'''
+
+
+def check_camnoc(camcc, common, exe):
+    """Exercise the actual QCOM lookup with the CAMNOC source table."""
+    start = camcc.index('static const struct freq_tbl ftbl_cam_cc_camnoc_axi_clk_src[]')
+    rates = camcc[start:camcc.index('\n};', start) + 3]
+    start = common.index('const\nstruct freq_tbl *qcom_find_freq(')
+    lookup = common[start:common.index('\n}', start) + 2]
+    definitions = r'''
+#include <stddef.h>
+#include <assert.h>
+enum { P_BI_TCXO, P_CAM_CC_PLL0_OUT_EVEN, P_CAM_CC_PLL0_OUT_ODD };
+struct freq_tbl { unsigned freq, parent, div; };
+#define F(hz, src, div, m, n) {hz, src, div}
+'''
+    test = r'''
+int main(void)
+{
+    const struct freq_tbl *t = ftbl_cam_cc_camnoc_axi_clk_src;
+    assert(t[0].freq == 19200000 && t[0].parent == P_BI_TCXO);
+    assert(t[1].freq == 300000000 && t[1].parent == P_CAM_CC_PLL0_OUT_EVEN && t[1].div == 2);
+    assert(t[2].freq == 400000000 && t[2].parent == P_CAM_CC_PLL0_OUT_ODD && t[2].div == 1);
+    assert(!t[3].freq);
+    assert(qcom_find_freq(t, 300000000) == t + 1);
+    assert(qcom_find_freq(t, 300000001) == t + 2);
+    assert(qcom_find_freq(t, 400000000) == t + 2);
+    /* Sony CPAS turbo request exceeds the highest CAMNOC rate. */
+    assert(qcom_find_freq(t, 480000000) == t + 2);
+}
+'''
+    subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', exe],
+                   input=definitions + rates + '\n' + lookup + test, text=True, check=True)
+    subprocess.run([exe], check=True)
+
+
 with tempfile.TemporaryDirectory() as tmp:
     repo = root if (root / 'kernel.version').exists() else root.parent
     source = Path(os.environ.get('LINUX_SRC', repo / 'linux-next'))
     work = Path(tmp)
+    qcom = source / 'drivers/clk/qcom'
+    check_camnoc((qcom / 'camcc-sm8350.c').read_text(), (qcom / 'common.c').read_text(),
+                 work / 'camnoc')
+    print('CAMNOC: Sony turbo request 480 MHz selects PLL0 odd at 400 MHz')
     for name in ('camss.c', 'camss-csid.c', 'camss-csid.h'):
         shutil.copyfile(source / 'drivers/media/platform/qcom/camss' / name, work / name)
     subprocess.run(['git', 'apply', '-p6', patch], cwd=work, check=True)
@@ -211,4 +358,13 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-o', exe],
                    input=stub + table + clocks + helper + test, text=True, check=True)
     subprocess.run([exe], check=True)
+    platform = (work / 'camss.c').read_text()
+    start = platform.index('static int camss_vote_path(')
+    pm = platform[start:platform.index('static const struct dev_pm_ops camss_pm_ops', start)]
+    for enabled in (0, 1):
+        subprocess.run(['cc', '-Wall', '-Werror', f'-DCONFIG_PM_CLK={enabled}',
+                        '-x', 'c', '-', '-o', exe],
+                       input=pm_stub + pm + pm_test, text=True, check=True)
+        subprocess.run([exe], check=True)
+print('CAMSS runtime PM: 0–4 interconnects, clock failures and vote rollback OK')
 print('CAMSS: six PHY and five CSID/VFE pairs, clock errors, named CSID, 4 Titan 480 and 5 Titan 580 windows and parent errors OK')

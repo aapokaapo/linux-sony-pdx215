@@ -41,7 +41,7 @@
 // the sensor supply sequencing and the matching capture path are ready.
 &soc {
 	// CSIDs share the parent VFE windows. Keep capture disabled until
-	// the Titan 580 top, interconnects and sensor links are ready.
+	// the Titan 580 top, bandwidth votes and sensor links are ready.
 	camss: camss@ac6a000 {
 		compatible = "qcom,sm8350-camss";
 		reg = <0 0x0ac6a000 0 0x2000>,
@@ -54,11 +54,13 @@
 		      <0 0x0acc3000 0 0xd000>,
 		      <0 0x0acef000 0 0xd000>,
 		      <0 0x0acd9000 0 0x2200>,
-		      <0 0x0acdb200 0 0x2200>;
+		      <0 0x0acdb200 0 0x2200>,
+		      <0 0x0ac40000 0 0x1000>,
+		      <0 0x0ac42000 0 0x8000>;
 		reg-names = "csiphy0", "csiphy1", "csiphy2",
 		            "csiphy3", "csiphy4", "csiphy5",
 		            "vfe0", "vfe1", "vfe2",
-		            "vfe_lite0", "vfe_lite1";
+		            "vfe_lite0", "vfe_lite1", "cpas_top", "camnoc";
 		interrupts = <GIC_SPI 477 IRQ_TYPE_EDGE_RISING>,
 		             <GIC_SPI 478 IRQ_TYPE_EDGE_RISING>,
 		             <GIC_SPI 479 IRQ_TYPE_EDGE_RISING>,
@@ -74,13 +76,14 @@
 		             <GIC_SPI 466 IRQ_TYPE_EDGE_RISING>,
 		             <GIC_SPI 640 IRQ_TYPE_EDGE_RISING>,
 		             <GIC_SPI 468 IRQ_TYPE_EDGE_RISING>,
-		             <GIC_SPI 359 IRQ_TYPE_EDGE_RISING>;
+		             <GIC_SPI 359 IRQ_TYPE_EDGE_RISING>,
+		             <GIC_SPI 459 IRQ_TYPE_EDGE_RISING>;
 		interrupt-names = "csiphy0", "csiphy1", "csiphy2",
 		                  "csiphy3", "csiphy4", "csiphy5",
 		                  "vfe0", "vfe1", "vfe2",
 		                  "vfe_lite0", "vfe_lite1", "csid0",
 		                  "csid1", "csid2", "csid3",
-		                  "csid4";
+		                  "csid4", "camnoc";
 		clocks = <&camcc CAM_CC_CSIPHY0_CLK>,
 		         <&camcc CAM_CC_CSI0PHYTIMER_CLK>,
 		         <&camcc CAM_CC_CSIPHY1_CLK>,
@@ -115,7 +118,14 @@
 		         <&camcc CAM_CC_IFE_LITE_CPHY_RX_CLK>,
 		         <&camcc CAM_CC_IFE_LITE_CLK>,
 		         <&camcc CAM_CC_IFE_LITE_AHB_CLK>,
-		         <&camcc CAM_CC_IFE_LITE_AXI_CLK>;
+		         <&camcc CAM_CC_IFE_LITE_AXI_CLK>,
+		         <&camcc CAM_CC_SLOW_AHB_CLK_SRC>,
+		         <&camcc CAM_CC_CPAS_AHB_CLK>,
+		         <&camcc CAM_CC_CORE_AHB_CLK>,
+		         <&camcc CAM_CC_CAMNOC_AXI_CLK>,
+		         <&camcc CAM_CC_FAST_AHB_CLK_SRC>,
+		         <&gcc GCC_CAMERA_HF_AXI_CLK>,
+		         <&gcc GCC_CAMERA_SF_AXI_CLK>;
 		clock-names = "csiphy0", "csiphy0_timer",
 		              "csiphy1", "csiphy1_timer",
 		              "csiphy2", "csiphy2_timer",
@@ -133,7 +143,15 @@
 		              "vfe2_axi", "vfe2_areg",
 		              "vfe_lite_csid", "vfe_lite_cphy_rx",
 		              "vfe_lite", "vfe_lite_ahb",
-		              "vfe_lite_axi";
+		              "vfe_lite_axi", "slow_ahb_src",
+		              "cpas_ahb", "core_ahb", "camnoc_axi",
+		              "fast_ahb_src", "gcc_axi_hf", "gcc_axi_sf";
+		interconnects = <&gem_noc MASTER_APPSS_PROC 0 &config_noc SLAVE_CAMERA_CFG 0>,
+				<&mmss_noc MASTER_CAMNOC_HF 0 &mc_virt SLAVE_EBI1 0>,
+				<&mmss_noc MASTER_CAMNOC_SF 0 &mc_virt SLAVE_EBI1 0>,
+				<&mmss_noc MASTER_CAMNOC_ICP 0 &mc_virt SLAVE_EBI1 0>;
+		interconnect-names = "cam_ahb", "cam_hf_0_mnoc",
+				      "cam_sf_0_mnoc", "cam_sf_icp_mnoc";
 		power-domains = <&camcc IFE_0_GDSC>,
 		                <&camcc IFE_1_GDSC>,
 		                <&camcc IFE_2_GDSC>,

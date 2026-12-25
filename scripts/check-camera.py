@@ -43,6 +43,48 @@ def check_power(read, cells):
         value, = cells(symbol(label), 'phandle')
         return value
 
+    def check_bus():
+        node = '/soc/qcom,cam-cpas'
+        gcc = handle('clock_gcc')
+        cc = handle('clock_camcc')
+        if (read('-ts', node, 'reg-names') != ['cam_cpas_top', 'cam_camnoc', 'cam_rpmh']
+                or cells(node, 'reg') != (0xac40000, 0x1000, 0xac42000, 0x8000, 0xbbf0000, 0x1f00)
+                or cells(node, 'interrupts') != (0, 459, 1)
+                or cells(node, 'camss-vdd-supply') != (handle('cam_cc_titan_top_gdsc'),)):
+            raise ValueError('Unexpected CPAS and CAMNOC layout')
+        clocks = (gcc, 21, gcc, 22, gcc, 23, cc, 118, cc, 13, cc, 12, cc, 6, cc, 5, cc, 33)
+        rates = cells(node, 'clock-rates')
+        names = ('gcc_ahb_clk gcc_axi_hf_clk gcc_axi_sf_clk slow_ahb_clk_src '
+                 'cpas_ahb_clk cpas_core_ahb_clk camnoc_axi_clk_src camnoc_axi_clk '
+                 'cpas_fast_ahb_clk_src').split()
+        levels = 'suspend lowsvs svs svs_l1 nominal nominal_l1 turbo'.split()
+        # Sony requests MHz on slow AHB, CAMNOC AXI and fast AHB sources only.
+        requests = [(0, 0, 0), (80, 300, 100), (80, 400, 200), (80, 400, 300),
+                    (80, 400, 400), (80, 400, 400), (80, 480, 400)]
+        expected = tuple(mhz * 1000000 for slow, axi, fast in requests
+                         for mhz in (0, 0, 0, slow, 0, 0, axi, 0, fast))
+        if (cells(node, 'clocks') != clocks or rates != expected
+                or read('-ts', node, 'clock-names') != names
+                or read('-ts', node, 'clock-cntl-level') != levels
+                or read('-ts', node, 'src-clock-name') != ['camnoc_axi_clk_src']
+                or cells(node, 'control-camnoc-axi-clk') != ()
+                or cells(node, 'camnoc-bus-width') != (32,)
+                or cells(node, 'camnoc-axi-clk-bw-margin-perc') != (20,)
+                or cells(node, 'camnoc-axi-min-ib-bw') != (3000000000,)):
+            raise ValueError('Unexpected Sony CAMNOC clock or bandwidth parameters')
+
+        # Android interconnect IDs differ from the upstream Linux bindings.
+        if cells(node, 'interconnects') != (handle('gem_noc'), 2, handle('config_noc'), 0x205):
+            raise ValueError('Unexpected camera configuration path')
+        mmss, memory = handle('mmss_noc'), handle('mc_virt')
+        for bus, name, master in [('rt0', 'cam_hf_0', 15), ('nrt0', 'cam_sf_0', 17),
+                                  ('nrt1', 'cam_sf_icp', 16)]:
+            path = symbol(f'level3_{bus}_rd_wr_sum') + '/qcom,axi-port-mnoc'
+            if (read('-ts', path, 'interconnect-names') != [name]
+                    or cells(path, 'interconnects') != (mmss, master, memory, 0x200)):
+                raise ValueError(f'Unexpected Sony interconnect at {path}')
+
+    check_bus()
     # Sony lists source clocks as well as gates. Rates apply to the sources.
     cc = handle('clock_camcc')
     titan = handle('cam_cc_titan_top_gdsc')
@@ -499,6 +541,7 @@ def main():
             print(' ', label, ' '.join(cmd for cmd, _ in steps))
     if args.base:
         print('PDX215: 4 camera switches and both PM8008 reset routes and 14 LDO margins verified')
+        print('SM8350: CPAS, shared CAMNOC and 4 interconnect paths verified')
         print('SM8350: 6 CSIPHY clock and supply routes, 3 full and 2 Lite VFE/CSID pairs verified')
     print(f'Validated {len(files)} overlay(s) offline')
 

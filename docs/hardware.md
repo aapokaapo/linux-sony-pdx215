@@ -197,11 +197,52 @@ after stop. Run `python3 tests/vfe.py` with the pinned kernel checkout
 to exercise register offsets, frame stride, buffer rotation, IRQ masks
 and shutdown with simulated registers.
 
-Shared bus dependencies, Titan 580 top configuration and the SM8350
+Shared bus programming, Titan 580 top configuration and the SM8350
 device-tree match remain open. No frames have been captured on hardware.
 The SM8350 reference uses the Lite 48x table for Lite 580. Its full
 VFE580 has a distinct top configuration. The RDI1 mux shift in that
 table alone does not establish a need to write the mux during raw capture.
+
+### Shared camera interconnects
+
+The disabled CAMSS node describes the CPAS top window at `0xac40000`
+and one shared CAMNOC window at `0xac42000` with rising-edge SPI 459.
+Sony lists that same 32 KiB range for CPAS and all three full VFEs.
+The Linux tree leaves the separate vendor RPMh window to platform
+power management. The GCC driver already keeps the camera AHB gate on.
+
+| Path | Linux source | Linux destination |
+| --- | --- | --- |
+| cam_ahb | MASTER_APPSS_PROC | SLAVE_CAMERA_CFG |
+| cam_hf_0_mnoc | MASTER_CAMNOC_HF | SLAVE_EBI1 |
+| cam_sf_0_mnoc | MASTER_CAMNOC_SF | SLAVE_EBI1 |
+| cam_sf_icp_mnoc | MASTER_CAMNOC_ICP | SLAVE_EBI1 |
+
+Use the provider-specific Linux IDs. Android uses different identifiers.
+Sony describes a 32-byte bus, 20% clock margin and a minimum instantaneous
+bandwidth of 3,000,000,000 bytes/s. Its turbo row requests 480 MHz.
+The [Sony CAMCC driver](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/drivers/clk/qcom/camcc-lahaina.c#L653-L679)
+lists 19.2, 300 and 400 MHz for this source. Its v2 fixup changes PLL2 only.
+The [RCG2 rate selection](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/drivers/clk/qcom/clk-rcg2.c#L319-L363)
+uses [qcom_find_freq](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/drivers/clk/qcom/common.c#L36-L50),
+which selects the last entry for an above-table request. For 480 MHz
+this selects 400 MHz from PLL0 odd, divider 1. The pinned Linux table
+and lookup agree. This is a source-level result. The actual clock during
+capture has yet to be measured.
+
+`scripts/check-camera.py` checks all seven stock CPAS levels including
+the slow and fast AHB requests. `tests/camss.py` compiles the Linux
+CAMNOC table and frequency lookup to check the selected rates.
+
+The SM8350 driver still needs validated per-path bandwidth requests
+and a clock policy before activation. These DT entries alone do not
+program the shared registers or select turbo.
+
+The CAMSS runtime PM callbacks roll back earlier path votes if a later
+one fails. A failed clock suspend also restores the active votes and
+keeps the CPU latency request. The simulated tests in `tests/camss.py`
+exercise zero through four paths with PM clock support on and off,
+including a second failure during rollback.
 
 ### Stock camera module metadata
 
