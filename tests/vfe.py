@@ -71,13 +71,14 @@ struct vfe_hw_ops {
     void (*addr_update)(struct vfe_device *, int);
     void (*reg_update)(struct vfe_device *, int);
 };
-struct resources { int line_num; struct vfe_hw_ops *hw_ops; };
+struct resources { int line_num; struct vfe_hw_ops *hw_ops; u32 rdi_epoch[4]; };
 struct vfe_device {
     struct resources *res;
     unsigned char *base;
     struct vfe_line line[4];
     enum vfe_line_id wm_output_map[7];
     int stream_count;
+    u32 reg_update;
 };
 static unsigned completed, updates, resets, locked, calls;
 static int detach = -1;
@@ -115,6 +116,9 @@ static void check(int count)
     const unsigned rup = lite ? 0 : 3, done = lite ? 4 : 17;
     const unsigned valid = BIT(count) - 1;
 
+    vfe_global_reset(vfe);
+    assert(mmio[(lite ? 0x0c : 0x1c)/4] == (lite ? 2 : 1));
+    assert(mmio[(lite ? 0x28 : 0x3c)/4] == (lite ? BIT(17) : BIT(0)));
     for (unsigned active = 0; active <= valid; active++) {
         for (int i = 0; i < 4; i++)
             dev.line[i].output.state = active & BIT(i) ? VFE_OUTPUT_ON : 0;
@@ -153,7 +157,16 @@ static void check(int count)
         line->id = i;
         line->video_out.active_fmt.fmt.pix_mp.height = 1080;
         line->video_out.active_fmt.fmt.pix_mp.plane_fmt[0].bytesperline = 2400;
+        const unsigned epoch = 0x9a70 + i * 0x200;
+        mmio[0] = mmio[0x2c/4] = mmio[epoch/4] = UINT32_MAX;
+        /* Existing 480 resources omit the optional epoch register. */
         vfe_wm_start(vfe, i, line);
+        assert(mmio[epoch/4] == UINT32_MAX);
+        if (!lite)
+            res.rdi_epoch[i] = epoch;
+        vfe_wm_start(vfe, i, line);
+        assert(mmio[epoch/4] == (lite ? UINT32_MAX : 0));
+        assert(mmio[0] == UINT32_MAX && mmio[0x2c/4] == UINT32_MAX);
         assert(mmio[base/4] == 0x10001 && mmio[(base+8)/4] == 2592000);
         assert(mmio[(base+0x14)/4] == 2400);
         out->wm_num = 1;
@@ -172,8 +185,18 @@ static void check(int count)
         vfe_buf_done(vfe, i);
         assert(completed==2 && frames[1].vb.sequence==1 && out->gen2.active_num==1);
         assert(out->buf[0]==frames+2 && !out->buf[1]);
+        /* Stop before update acknowledgement. Only the peer may replay. */
+        int peer = (i + 1) % count;
+        unsigned cmd = (lite ? 0x20 : 0x34) / 4;
+        unsigned shift = lite ? 0 : 1;
+        dev.reg_update = 0;
+        vfe_reg_update(vfe, i);
+        vfe_reg_update(vfe, peer);
+        assert(mmio[cmd] == ((BIT(i) | BIT(peer)) << shift));
         calls = 0;
         vfe_disable_output(line);
+        vfe_reg_update(vfe, peer);
+        assert(mmio[cmd] == BIT(peer + shift));
         assert(calls==1 && !locked && !mmio[base/4]);
         assert(dev.wm_output_map[i]==NONE && !out->state && !out->gen2.active_num);
         vfe_buf_done(vfe, i);
@@ -208,7 +231,9 @@ with tempfile.TemporaryDirectory() as tmp:
     irq = (work / 'camss-vfe-480.c').read_text()
     core = (work / 'camss-vfe.c').read_text()
     assert 'vfe_put_output(line)' not in function(core, 'int vfe_disable(')
-    code = '\n'.join((stub, irq[irq.index('#define VFE_IRQ_CMD'):irq.index('static void vfe_global_reset')],
+    code = '\n'.join((stub, irq[irq.index('#define VFE_GLOBAL_RESET_CMD'):irq.index('static void vfe_global_reset')],
+                      function(irq, 'static void vfe_global_reset('),
+                      function(irq, 'static void vfe_reg_update('),
                       function(irq, 'static void vfe_wm_start('),
                       function(irq, 'static void vfe_wm_stop('),
                       function(irq, 'static void vfe_wm_update('),
@@ -222,4 +247,4 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', exe],
                    input=code, text=True, check=True)
     subprocess.run([exe], check=True)
-print('CAMSS VFE: 7 WM addresses, 24 full/Lite masks, frame stride, refill, atomic stop and late IRQs OK')
+print('CAMSS VFE: reset, RDI epoch, pending update isolation, 7 WM addresses, 24 full/Lite masks, frame stride, refill, atomic stop and late IRQs OK')

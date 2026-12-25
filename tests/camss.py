@@ -66,6 +66,7 @@ struct camss_subdev_resources {
     unsigned clock_rate[4][5];
     struct {
         int line_num, has_pd, is_lite;
+        unsigned rdi_epoch[4];
         const char *pd_name;
         int *hw_ops, *formats_rdi, *formats_pix;
     } vfe;
@@ -134,6 +135,8 @@ int main(void)
         assert(r->vfe.line_num == (lite ? 4 : 3) && r->vfe.is_lite == lite);
         assert(r->vfe.is_lite == csid_res_8350[i].csid.is_lite);
         assert(r->vfe.has_pd == !lite);
+        for (int j = 0; j < 4; j++)
+            assert(r->vfe.rdi_epoch[j] == (lite || j == 3 ? 0 : 0x9a70U + 0x200U*j));
         assert(lite ? !r->vfe.pd_name : !strcmp(r->vfe.pd_name, domain));
         assert(r->vfe.hw_ops == &vfe_ops_480 && r->vfe.formats_rdi == &vfe_formats_rdi_845);
         assert(!strcmp(r->clock[2], lite ? "vfe_lite" : name));
@@ -348,7 +351,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check_camnoc((qcom / 'camcc-sm8350.c').read_text(), (qcom / 'common.c').read_text(),
                  work / 'camnoc')
     print('CAMNOC: Sony turbo request 480 MHz selects PLL0 odd at 400 MHz')
-    for name in ('camss.c', 'camss-csid.c', 'camss-csid.h'):
+    for name in ('camss.c', 'camss-csid.c', 'camss-csid.h', 'camss-vfe.h'):
         shutil.copyfile(source / 'drivers/media/platform/qcom/camss' / name, work / name)
     subprocess.run(['git', 'apply', '-p6', patch], cwd=work, check=True)
     core = (work / 'camss-csid.c').read_text()

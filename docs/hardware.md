@@ -190,14 +190,24 @@ share gates with 400 and 480 MHz core rates. The raw path uses the
 | Full 0–2 | 3 | 23–25 | 11–13 |
 | Lite 0–1 | 4 | 0–3 | 0–3 |
 
-Stopping a line now disables its write master, clears the active
-buffer count and removes the channel mapping under one output lock.
+The full SM8350 VFEs clear the raw line's epoch register before the first
+register update. RDI0–2 use offsets `0x9a70`, `0x9c70` and `0x9e70`.
+Lite skips this step. Existing platforms without epoch offsets skip it too.
+This follows the [OnePlus SM8350 RDI startup sequence](https://github.com/LineageOS/android_kernel_oneplus_sm8350/blob/lineage-24.0/techpack/camera/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/vfe_top/cam_vfe_camif_lite_ver3.c#L278-L324)
+and the [580 resource table](https://github.com/LineageOS/android_kernel_oneplus_sm8350/blob/lineage-24.0/techpack/camera/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/vfe17x/cam_vfe580.h#L43-L77).
+The Sony kernel snapshot used for the clock comparison lacks these VFE
+sources. This sequence still needs verification on the Xperia.
+
+Stopping a line disables its write master, clears the active buffer
+count and removes the channel mapping under one output lock. The 480
+backend also drops that line's pending register update so another raw
+line cannot replay it after stop.
 A late completion cannot consume the buffer waiting for queue cleanup
 after stop. Run `python3 tests/vfe.py` with the pinned kernel checkout
 to exercise register offsets, frame stride, buffer rotation, IRQ masks
 and shutdown with simulated registers.
 
-Shared bus programming, Titan 580 top configuration and the SM8350
+Shared bus programming, remaining Titan 580 top checks and the SM8350
 device-tree match remain open. No frames have been captured on hardware.
 The SM8350 reference uses the Lite 48x table for Lite 580. Its full
 VFE580 has a distinct top configuration. The RDI1 mux shift in that

@@ -111,10 +111,22 @@ diff --git a/drivers/media/platform/qcom/camss/camss-csid.h b/drivers/media/plat
  	bool is_lite;
  	bool frame_sync_en;
  	const struct csid_hw_ops *hw_ops;
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe.h b/drivers/media/platform/qcom/camss/camss-vfe.h
+--- a/drivers/media/platform/qcom/camss/camss-vfe.h
++++ b/drivers/media/platform/qcom/camss/camss-vfe.h
+@@ -136,6 +136,8 @@
+ };
+ 
+ struct vfe_subdev_resources {
++	/* Optional per-line epoch IRQ offsets for raw capture. */
++	u32 rdi_epoch[VFE_LINE_NUM_MAX];
+ 	bool is_lite;
+ 	u8 line_num;
+ 	bool has_pd;
 diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
 --- a/drivers/media/platform/qcom/camss/camss.c
 +++ b/drivers/media/platform/qcom/camss/camss.c
-@@ -2203,6 +2203,104 @@
+@@ -2203,6 +2203,105 @@
  	},
  };
  
@@ -182,6 +194,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
 +	.reg = { "vfe" #n }, \
 +	.interrupt = { "vfe" #n }, \
 +	.vfe = { \
++		.rdi_epoch = { 0x9a70, 0x9c70, 0x9e70 }, \
 +		.line_num = 3, \
 +		.has_pd = true, \
 +		.pd_name = "ife" #n, \
@@ -219,7 +232,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  static const struct camss_subdev_resources csiphy_res_8250[] = {
  	/* CSIPHY0 */
  	{
-@@ -2322,6 +2420,7 @@
+@@ -2322,6 +2421,7 @@
  		.interrupt = { "csid0" },
  		.csid = {
  			.id = 0,
@@ -227,7 +240,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
  			.parent_dev_ops = &vfe_parent_dev_ops,
-@@ -2341,6 +2440,7 @@
+@@ -2341,6 +2441,7 @@
  		.interrupt = { "csid1" },
  		.csid = {
  			.id = 1,
@@ -235,7 +248,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
  			.parent_dev_ops = &vfe_parent_dev_ops,
-@@ -2359,6 +2459,7 @@
+@@ -2359,6 +2460,7 @@
  		.interrupt = { "csid2" },
  		.csid = {
  			.id = 2,
@@ -243,7 +256,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.is_lite = true,
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
-@@ -2378,6 +2479,7 @@
+@@ -2378,6 +2480,7 @@
  		.interrupt = { "csid3" },
  		.csid = {
  			.id = 3,
@@ -251,7 +264,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.is_lite = true,
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
-@@ -6487,32 +6589,61 @@
+@@ -6487,32 +6590,61 @@
  
  #define CAMSS_CPU_LATENCY_US	300
  
@@ -326,7 +339,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  	int ret;
  
  #if IS_ENABLED(CONFIG_PM_CLK)
-@@ -6521,20 +6652,18 @@
+@@ -6521,20 +6653,18 @@
  		return ret;
  #endif
  

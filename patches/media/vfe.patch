@@ -10,7 +10,28 @@ diff --git a/drivers/media/platform/qcom/camss/camss-vfe-480.c b/drivers/media/p
  static void vfe_global_reset(struct vfe_device *vfe)
  {
  	writel_relaxed(IRQ_MASK_0_RESET_ACK, vfe->base + VFE_IRQ_MASK(0));
-@@ -162,7 +160,7 @@
+@@ -100,6 +98,10 @@
+ {
+ 	struct v4l2_pix_format_mplane *pix =
+ 		&line->video_out.active_fmt.fmt.pix_mp;
++
++	/* Clear the full VFE's epoch line before the first register update. */
++	if (vfe->res->rdi_epoch[wm])
++		writel_relaxed(0, vfe->base + vfe->res->rdi_epoch[wm]);
+ 
+ 	wm = RDI_WM(wm); /* map to actual WM used (from wm=RDI index) */
+ 
+@@ -129,6 +131,9 @@
+ 
+ static void vfe_wm_stop(struct vfe_device *vfe, u8 wm)
+ {
++	/* Don't replay a stopped line's pending update on another RDI. */
++	lockdep_assert_held(&vfe->output_lock);
++	vfe->reg_update &= ~REG_UPDATE_RDI(vfe, wm);
+ 	wm = RDI_WM(wm); /* map to actual WM used (from wm=RDI index) */
+ 	writel_relaxed(0, vfe->base + VFE_BUS_WM_CFG(wm));
+ }
+@@ -162,7 +167,7 @@
  		writel(IRQ_MASK_0_RESET_ACK | IRQ_MASK_0_BUS_TOP_IRQ,
  		       vfe->base + VFE_IRQ_MASK(0));
  
@@ -19,7 +40,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss-vfe-480.c b/drivers/media/p
  		/* Enable IRQ for newly added lines, but also keep already running lines's IRQ */
  		if (vfe->line[i].output.state == VFE_OUTPUT_RESERVED ||
  		    vfe->line[i].output.state == VFE_OUTPUT_ON) {
-@@ -202,13 +200,13 @@
+@@ -202,13 +207,13 @@
  		writel_relaxed(status, vfe->base + VFE_BUS_IRQ_CLEAR(0));
  		writel_relaxed(1, vfe->base + VFE_BUS_IRQ_CLEAR_GLOBAL);
  
