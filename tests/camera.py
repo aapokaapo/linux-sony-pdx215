@@ -91,8 +91,8 @@ class Camera(unittest.TestCase):
                 slot(bad, 3)
 
     def test_mixed_phy(self):
-        def mode(ref=3, fps=238.32, lanes=4, phase=0):
-            return struct.pack('<3Q56xdQ16x2Q224x', 0, 1, ref, fps, lanes, 34, phase)
+        def mode(ref=3, fps=238.32, lanes=4, phase=0, clock=466290000, settle=34):
+            return struct.pack('<3Q32xQ16xdQ16x2Q224x', 0, 1, ref, clock, fps, lanes, settle, phase)
 
         def image(bits):
             return b'streamConfiguration', struct.pack('<8Q', 0, 43, 0, 0, 720, 700, bits, 1)
@@ -103,18 +103,63 @@ class Camera(unittest.TestCase):
             3: image(10), 4: image(10),
         }
         parse = camera['sensor_modes']
-        self.assertEqual(parse(rows, 0x3210), [
-            'mode=0 720x700 RAW10 238.32 fps D-PHY 4 lanes settleTimeNs=34',
-            'mode=1 720x700 RAW10 330 fps C-PHY 3 trios settleTimeNs=34',
+        self.assertEqual([label for label, _ in parse(rows, 0x3210)], [
+            'mode=0 720x700 RAW10 238.32 fps D-PHY 4 lanes settleTimeNs=34 dataRate=1165725000',
+            'mode=1 720x700 RAW10 330 fps C-PHY 3 trios settleTimeNs=34 dataRate=1554300000',
         ])
         for bad in (mode(ref=0), mode(ref=2), mode(phase=1), mode(phase=2),
-                    mode(lanes=0), mode(fps=float('nan')), b''):
+                    mode(lanes=0), mode(clock=0), mode(settle=256), mode(fps=float('nan')), b''):
             with self.assertRaises(ValueError):
                 parse(rows | {2: (b'resolutionData', mode() + bad)}, 0x3210)
         with self.assertRaises(ValueError):
             parse(rows | {4: image(12)}, 0x3210)
         with self.assertRaises(ValueError):
             parse(rows, 0x2210)
+
+        with self.assertRaises(ValueError):
+            parse(rows, 0x4210)
+
+    def test_shared_receiver_state(self):
+        writes = camera['shared_writes']
+        for mask in range(64):
+            active = {i for i in range(6) if mask & (1 << i)}
+            for slot in range(6):
+                start = slot not in active
+                with self.assertRaises(ValueError):
+                    writes(active, slot, not start)
+                expected = []
+                if not active - {slot}:
+                    for port in range(6):
+                        expected.extend([(port, 0x818, int(start)),
+                                         (port, 0x81c, 90 if start else 0)])
+                self.assertEqual(writes(active, slot, start), expected)
+        with self.assertRaises(ValueError):
+            writes(set(), 6, True)
+
+    def test_receiver_trace(self):
+        plan = camera['receiver_writes']
+        trace = list(plan(False, (0, 1), 18, 300000000))
+        self.assertEqual(len(trace), 87)
+        self.assertEqual(trace[:4], [(0x814, 0xd5, 0), (0x818, 1, 0),
+                                     (0x81c, 90, 0), (0x824, 0x72, 0)])
+        self.assertEqual([reg for reg, value, _ in trace if value == 18],
+                         [8, 0x708, 0x208, 0x408, 0x608])
+        self.assertNotIn((0x28, 0, 0), trace)
+        self.assertIn((0x728, 4, 0), trace)
+        for rate, count, value in ((4332000000, 104, 8), (4332000001, 110, 8),
+                                   (6840000000, 110, 8), (6840000001, 110, 4),
+                                   (7980000000, 110, 4), (7980000001, 110, 4),
+                                   (10260000000, 110, 4)):
+            trace = list(plan(True, (2, 0, 1), 0x1234, rate))
+            self.assertEqual(len(trace), count)
+            self.assertEqual(trace[0], (0x814, 42, 0))
+            self.assertIn((0x10c, 0x34, 0), trace)
+            self.assertIn((0x108, 0x12, 0), trace)
+            self.assertEqual([r for r in trace if r[2] == 10],
+                             [(0xbb4, value, 10), (0x9b4, value, 10), (0xab4, value, 10)])
+            self.assertEqual(sum(r[2] for r in trace), 330)
+        with self.assertRaises(ValueError):
+            list(plan(True, (0, 1, 2), 34, 10260000001))
 
     def test_rails(self):
         props = {'cam_vio-supply': (12,), 'cam-vreg-name': ['cam_vio']}

@@ -231,6 +231,41 @@ SM8250, including coordinated common-register programming across
 receivers. The timing change does not add that initialization sequence
 or select a sensor lane layout. Neither has been tested on hardware.
 
+### Comparing a receiver trace offline
+
+To print the reference sequence for IMX363 mode 7, run
+
+```sh
+python3 scripts/check-camera.py --base base.dtb --modules vendor/lib64/camera \
+    --trace 3 7 first.dtbo second.dtbo
+```
+
+The arguments are the receiver slot and zero-based mode index. The
+tool uses relative offsets and never accesses the phone. Each local
+record gives the slot, register offset, value and minimum delay in
+microseconds. The two following groups model a single active stream
+with all six receivers mapped. The first start sets 0x818 and 0x81c
+across the receivers after local configuration. Only the last stop
+clears them. A driver must serialize these transitions with the active
+receiver state and ensure every target is powered and accessible.
+
+The [CamX calculation](https://github.com/bjzhou/CamxChi/blob/9f17f1b568626b393e785b369c5dc94543774d7a/camx/src/core/camximagesensordata.cpp#L2682-L2708)
+uses output pixel clock times primary bit depth divided by lane count.
+The model assumes zero output clock override. This nominal dataRate
+selects a C-PHY table. It is distinct from the physical symbol rate.
+IMX363 mode 7 produces 1,554,300,000 and 104 local writes. IMX557
+mode 6 produces 6,425,133,333 and 110 local writes. The D-PHY
+reference programs all five banks even for the two-lane IMX316.
+
+Register order and delays follow the non-combo path in the
+[OnePlus SM8350 driver](https://github.com/LineageOS/android_kernel_oneplus_sm8350/tree/lineage-24.0/techpack/camera/drivers/cam_sensor_module/cam_csiphy)
+with `techpack/camera` tree `25651c33932babd091af57f5c3f6273192956712`.
+Its settle count follows the CamX multiplication and driver division
+by 200,000,000. The trace covers local mode programming, interrupt
+masks and shared defaults only. Power, clocks, reset, stream teardown
+and Sony hardware behavior require separate validation. The Linux
+CAMSS endpoint parser in the pinned tree currently accepts D-PHY only.
+
 ### CCI probing
 
 The 100 kHz bus setting is a conservative starting point for later

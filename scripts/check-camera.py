@@ -300,6 +300,78 @@ def camera_slot(rows, index):
     return camera_id, slot
 
 
+# Non-combo CSIPHY v1.2.3 reference. All addresses are relative offsets.
+# Register data adapted from cam_csiphy_1_2_3_hwreg.h (GPL-2.0-only)
+# Copyright (c) 2019-2021, The Linux Foundation. All rights reserved.
+CPHY_LIMITS = (4332000000, 6840000000, 7980000000, 10260000000)
+COMMON = ((0x818, 1), (0x81c, 0x5a))
+
+
+def shared_writes(active, slot, start):
+    """Model the first start and last stop across the six mapped receivers."""
+    if slot not in range(6) or (slot in active) == start:
+        raise ValueError('Invalid CSIPHY transition')
+    if active != (set() if start else {slot}):
+        return []
+    return [(port, offset, value if start else 0)
+            for port in range(6) for offset, value in COMMON]
+
+
+def receiver_writes(cphy, lanes, settle, rate):
+    """Yield (offset, value, minimum delay in us) for local mode configuration."""
+    if not cphy:
+        yield (0x814, 0xd5, 0)
+        yield from ((offset, value, 0) for offset, value in COMMON)
+        yield (0x824, 0x72, 0)
+        # The reference configures every bank, including the clock at 0x700.
+        for base in (0, 0x700, 0x200, 0x400, 0x600):
+            clock = base == 0x700
+            yield (base + 0x30, 0, 0)
+            yield (base + 0x24, 0, 0)
+            if clock:
+                yield (base + 0x28, 4, 0)
+            yield (base, 0x80 if clock else 0x91, 0)
+            if clock:
+                yield (base + 0x0c, 0xff, 0)
+            for reg, value in ((0x38, 0x1f if clock else 0xfe), (0x2c, 1),
+                               (0x34, 15), (0x10, 0x52), (0x1c, 10), (0x14, 0x60),
+                               (0x3c, 0xb8), (4, 12), (0x20, 0), (8, settle)):
+                yield (base + reg, value, 0)
+            yield (0x800, 2, 0)
+    else:
+        limit = next((n for n in CPHY_LIMITS if rate <= n), None)
+        if limit is None:
+            raise ValueError('C-PHY rate exceeds the reference table')
+        yield (0x814, 0x2a, 0)
+        yield from ((offset, value, 0) for offset, value in COMMON)
+        for bank in range(3):
+            base, aux = 0x100 + bank * 0x200, 0x900 + bank * 0x100
+            for reg, value in ((0x90, 8), (0x94, 8), (0x98, 0x1a)):
+                yield (aux + reg, value, 0)
+            yield (aux + 0x8c, 0xaf, 100)
+            for reg, value in ((0x68, 0x80), (0x6c, 0x25), (0x5c, 0x46), (4, 6),
+                               (12, settle & 255), (8, settle >> 8), (0x14, 0x20),
+                               (0x50, 0), (0x88, 0), (0x8c, 127), (0x90, 127),
+                               (0x18, 0x3e), (0x1c, 0x41), (0x20, 0x41), (0x24, 127),
+                               (0x28, 0), (0x2c, 0), (0x60, 2), (0xcc, 0x41),
+                               (0x64, 0x33), (0xdc, 0x50)):
+                yield (base + reg, value, 0)
+            yield (aux + 0x84, 0x20, 0)
+            yield (aux + 0xb0, 1, 0)
+            yield (0x800, 14, 0)
+        for lane in lanes:
+            aux = 0x900 + lane * 0x100
+            fast = limit > CPHY_LIMITS[0]
+            yield (0x144 + lane * 0x200, 0xa2 if fast else 0x22, 0)
+            if fast:
+                yield (aux + 0x88, 5, 0)
+                yield (aux + 0x80, 0x61, 0)
+            yield (aux + 0xb4, 4 if limit > CPHY_LIMITS[1] else 8, 10)
+
+    for i, mask in enumerate(bytes.fromhex('ff ff fb ff 7f ff ff ef ff ff ff')):
+        yield (0x82c + 4 * i, mask, 0)
+
+
 def sensor_modes(rows, lane_map):
     """Decode the inspected Sony resolutionData and primary image stream layout."""
     mode = struct.Struct('<10Qd33Q')
@@ -322,15 +394,23 @@ def sensor_modes(rows, lane_map):
                 or not width or not height or not math.isfinite(fps) or fps <= 0):
             raise ValueError(f'Invalid primary image in mode {i}')
         if (three_phase not in (0, 1) or not 1 <= lanes <= 4 - three_phase
-                or not settle or len({lane_map >> (4 * n) & 15 for n in range(lanes)}) != lanes):
+                or not 0 < settle <= (65535 if three_phase else 255)):
+            raise ValueError(f'Invalid CSI timing or lane count in mode {i}')
+        order = tuple(lane_map >> (4 * n) & 15 for n in range(lanes))
+        clock = fields[7]
+        if (len(set(order)) != lanes or max(order) >= 4 - three_phase
+                or not 0 < clock <= (2**64 - 1) // bits):
             raise ValueError(f'Invalid CSI transport in mode {i}')
         phy = f'C-PHY {lanes} trios' if three_phase else f'D-PHY {lanes} lanes'
-        modes.append(f'mode={i} {width}x{height} RAW{bits} {fps:g} fps '
-                     f'{phy} settleTimeNs={settle}')
+        rate = clock * bits // lanes
+        writes = list(receiver_writes(three_phase, order, settle, rate))
+        modes.append((f'mode={i} {width}x{height} RAW{bits} {fps:g} fps '
+                     f'{phy} settleTimeNs={settle} dataRate={rate}', writes))
     return modes
 
 
-def check_modules(directory, records):
+def check_modules(directory, records, trace=None):
+    selected = None
     indices = {row[1]: row[0] for row in records}
     if indices.keys() != MODULES.keys():
         raise ValueError('Unexpected PDX215 sensor set')
@@ -347,8 +427,20 @@ def check_modules(directory, records):
         modes = sensor_modes(rows, lane_map)
         print(f'{name} {module} laneAssign={lane_map:#06x} isComboMode=0 '
               f'cameraId={camera_id:#06x} CSIPHY={slot}')
-        for mode in modes:
+        for i, (mode, writes) in enumerate(modes):
             print(' ', mode)
+            if trace == [slot, i]:
+                selected = writes
+    if trace is not None:
+        if selected is None:
+            raise ValueError('Unknown receiver or mode')
+        slot = trace[0]
+        for offset, value, delay in selected:
+            print(f'local {slot} {offset:#05x} {value:#04x} delay_us={delay}')
+        for start, active in ((True, set()), (False, {slot})):
+            event = 'first-start' if start else 'last-stop'
+            for port, offset, value in shared_writes(active, slot, start):
+                print(f'{event} {port} {offset:#05x} {value:#04x}')
 
 
 def main():
@@ -356,7 +448,11 @@ def main():
     parser.add_argument('dtbo', type=Path, nargs='+')
     parser.add_argument('--base', type=Path, help='Sony base DTB for CAMSS and supply checks')
     parser.add_argument('--modules', type=Path, help='extracted Sony vendor/lib64/camera directory')
+    parser.add_argument('--trace', type=int, nargs=2, metavar=('SLOT', 'MODE'),
+                        help='print offline SM8350 register reference for one mode')
     args = parser.parse_args()
+    if args.trace and not (args.base and args.modules):
+        parser.error('--trace requires --base and --modules')
     files = args.dtbo
     reference = inspect(files[0], args.base)
     for path in files[1:]:
@@ -364,7 +460,7 @@ def main():
             if old != new:
                 raise ValueError(f'Module {old[0]} differs in {path}')
     if args.modules:
-        check_modules(args.modules, reference)
+        check_modules(args.modules, reference, args.trace)
     for index, name, (bus, master, addr), reset, reg, width, ident, speed, _, on, off, rails in reference:
         print(f'{index} {name} CCI{bus}.{master} Sony address={addr << 1:#04x} I2C={addr:#04x} reset={reset} '
               f'ID={ident:#x} at {reg:#x}/{width}B mode={speed}')
