@@ -80,9 +80,12 @@ share a capture path. Select one input at a time.
 
 The speaker path requires matching left and right protection firmware,
 tuning and the individual handset's calibration. These inputs are absent
-from the repository. The driver checks DSP state, thermal and excursion
-events, locks mixer settings during playback and reports protection
-failures to ALSA. Never reuse calibration from another handset.
+from the repository. The driver checks DSP state, locks mixer settings
+during playback and reports protection failures to ALSA. A changed
+nonzero excursion counter emits a rate-limited warning. The driver
+leaves the logger intact and still checks abnormal mute in the same
+poll. Overtemperature and abnormal mute still latch a fault. A failed
+read still stops the pair. Never reuse calibration from another handset.
 
 The two `Protected Speaker Switch` controls request playback while the
 pair is idle. Both must be enabled. Preparing a PCM stream leaves both

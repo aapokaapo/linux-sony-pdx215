@@ -16,6 +16,7 @@ stub = r"""
 #include <stdio.h>
 typedef unsigned u32;
 #define BIT(n) (1U << (n))
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #define READ_ONCE(v) (v)
 #define WRITE_ONCE(v,x) ((v) = (x))
 #define time_after_eq(a,b) ((long)((a)-(b)) >= 0)
@@ -35,9 +36,20 @@ typedef unsigned u32;
 static unsigned long jiffies;
 struct delayed_work { unsigned delay; };
 struct bus { unsigned gain, mask, ack; bool off; };
+struct cs_dsp { unsigned temp, exc, mute; };
+static unsigned warnings;
+#define dev_warn_ratelimited(...) ((void)warnings++)
+static int cs35l41_pdx_read_status(struct cs_dsp *d, const char *name, unsigned id,
+                                    unsigned offset, u32 *out)
+{
+    assert(id==0xcd && name && offset>=0x44 && offset<=0x46);
+    *out = offset==0x44 ? d->temp : offset==0x45 ? d->exc : d->mute;
+    return 0;
+}
 struct cs35l41_private {
+    u32 pdx_exc_count;
     struct bus *regmap;
-    struct { bool fixed_firmware; } dsp;
+    struct { bool fixed_firmware; struct cs_dsp cs_dsp; } dsp;
     struct delayed_work *pdx_urgent;
     bool pdx_blocked, pdx_powered, pdx_output;
     unsigned pdx_applied, pdx_volume;
@@ -80,6 +92,17 @@ static int cs35l41_pdx_quiet(struct bus *b, unsigned r, unsigned mask, unsigned 
 exercise = r"""
 int main(void)
 {
+    struct cs35l41_private chip={0};
+    chip.dsp.cs_dsp.exc=1;
+    assert(!cs35l41_pdx_check_limits(&chip));
+    assert(!cs35l41_pdx_check_limits(&chip) && warnings==1 && !chip.pdx_blocked);
+    chip.dsp.cs_dsp.exc=2;
+    chip.dsp.cs_dsp.mute=1;
+    assert(cs35l41_pdx_check_limits(&chip)==-EIO && warnings==2 && chip.pdx_blocked);
+    chip.pdx_blocked=false;
+    chip.dsp.cs_dsp.temp=1;
+    chip.dsp.cs_dsp.mute=0;
+    assert(cs35l41_pdx_check_limits(&chip)==-EIO && chip.pdx_blocked);
     for (int side=0;side<2;side++) {
         struct cs35l41_private a[2]={0};
         struct cs35l41_pdx_monitor m={.amps={a,a+1},.armed=true};
@@ -147,6 +170,8 @@ def program(tree):
             + section("static int cs35l41_pdx_quiesce", "/* Require an explicit")
             + section("static unsigned long cs35l41_pdx_next_step", "/*\n * STOP")
             + section("static int cs35l41_pdx_volume", "static void cs35l41_pdx_detach"))
+    code = (directory / "cs35l41.h").read_text()
+    body += section("static inline int cs35l41_pdx_check_limits", "/* Keep the DSP-owned mask")
     header = (src / "include/sound/cs35l41.h").read_text()
     macros = [line for line in header.splitlines() if line.startswith("#define CS35L41_")
               and line.split()[1] in stub + body + exercise]
