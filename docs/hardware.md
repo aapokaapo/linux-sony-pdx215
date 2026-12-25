@@ -251,3 +251,21 @@ compatible, controller at 0x990000, target 0x48, application mode, ID
 registers are read. There is no boot-time client, reset, regulator cycling,
 sense command or IRQ request. Remove the test client before resuming the
 FIFO reader. Do not force I2C access while a kernel driver owns the address.
+
+## PMK8350 clock and timed wake
+
+The Sagami device tree enables the PMK8350 counter and alarm at 0x6100
+and 0x6200. Build the upstream PM8xxx RTC driver into the kernel so a
+minimal initramfs can use it without loading modules. The board supplies
+no validated UTC offset storage. Use network time for wall-clock time
+and relative RTC alarms for wake tests. The configuration disables both
+automatic clock transfers. Do not write a handset-specific offset into
+the device tree or enable writes to the PMIC counter.
+
+Check the RTC name, power/wakeup and wakealarm before testing. Leave any
+existing alarm intact. With no pending alarm, write +5 to wakealarm and
+verify the pm8xxx_rtc_alarm interrupt counter advances while awake.
+Confirm an independent wake source before attempting system suspend.
+After resume, check suspend_stats, the wake IRQ, storage, wireless links,
+watchdog, display and sound. An alarm interrupt while awake alone does
+not establish deep sleep support.

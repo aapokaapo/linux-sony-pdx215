@@ -11,6 +11,15 @@ def get(node,key):
 def props(node):
     return subprocess.check_output(['fdtget','-p',dt,node],text=True).splitlines()
 
+rtc = '/soc@0/spmi@c440000/pmic@0/rtc@6100'
+for key, expected in (('compatible','qcom,pmk8350-rtc'), ('status','okay')):
+    if subprocess.check_output(['fdtget','-ts',dt,rtc,key],text=True).strip() != expected:
+        raise ValueError('Expected the enabled PMK8350 RTC')
+if get(rtc,'reg') != '6100 6200' or get(rtc,'interrupts') != '0 62 1 1':
+    raise ValueError('Unexpected PMK8350 RTC or alarm wiring')
+if {'allow-set-time', 'qcom,no-alarm'} & set(props(rtc)):
+    raise ValueError('Expected a read-only RTC counter with alarm support')
+
 usb = '/soc@0/usb@a600000'
 phy = '/soc@0/phy@88e8000'
 pmic = '/pmic-glink'
