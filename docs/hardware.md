@@ -188,17 +188,28 @@ file against the DTBO inventory and verify the raw lane settings, run
 python3 scripts/check-camera.py --modules vendor/lib64/camera first.dtbo second.dtbo
 ```
 
-| DTBO module | Stock filename suffix | Raw laneAssign |
-| --- | --- | --- |
-| SEM12BC2 | hohgant_imx557 | 0x0210 |
-| LGI12BS0 | lohner_imx663 | 0x3210 |
-| SUN08BS0 | ayame_s5k4h7 | 0x3210 |
-| SEM12BS7 | hohgant_imx363 | 0x3210 |
-| SUNHQCN1 | icarus_imx316 | 0x0010 |
+| DTBO module | Stock filename suffix | laneAssign | cameraId | CSIPHY slot | Image modes |
+| --- | --- | --- | --- | --- | --- |
+| SEM12BC2 | hohgant_imx557 | 0x0210 | 0x0000 | 0 | 11 C-PHY, 3 trios |
+| LGI12BS0 | lohner_imx663 | 0x3210 | 0x0101 | 1 | 7 D-PHY, 4 lanes |
+| SUN08BS0 | ayame_s5k4h7 | 0x3210 | 0x0201 | 2 | 4 D-PHY, 4 lanes |
+| SEM12BS7 | hohgant_imx363 | 0x3210 | 0x0301 | 3 | 7 D-PHY, 4 lanes and 1 C-PHY, 3 trios |
+| SUNHQCN1 | icarus_imx316 | 0x0010 | 0x0401 | 4 | 1 D-PHY, 2 lanes |
 
-The reader supports the inspected Chromatix 2.0 layout. All five
-report `isComboMode=0`. These values alone do not identify a PHY port,
-D-PHY versus C-PHY mode or the active lane count for a given resolution.
+In the inspected Sony HAL, the high byte of the 16-bit module
+`cameraId` supplies `CSIPHYSlotInfo`. The reader compares this software
+slot with the DTBO module index. All five report `isComboMode=0`.
+Physical routing and capture still need verification on a phone.
+
+The reader follows the Chromatix 2.0 resolution and stream references.
+[CamX mode definitions](https://github.com/bjzhou/CamxChi/blob/9f17f1b568626b393e785b369c5dc94543774d7a/chi-cdk/api/sensor/camxsensordriver.xsd#L488-L521)
+describe the lane count, settle time and three-phase flag.
+[CamX assigns the receiver separately](https://github.com/bjzhou/CamxChi/blob/9f17f1b568626b393e785b369c5dc94543774d7a/camx/src/core/camximagesensordata.cpp#L1869-L1871).
+Use the mode index when comparing identical image sizes. IMX363 mode 6
+uses D-PHY at 720×700 and 238.32 fps. Mode 7 uses C-PHY at 720×700
+and 330 fps. The IMX316 primary stream is RAW12 with `settleTimeNs=18`.
+The other four report RAW10 and 34. Frame rates and timing fields are
+nominal metadata. Verify the timer conversion before programming CAMSS.
 
 ### CSIPHY timing and supplies
 

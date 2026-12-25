@@ -66,7 +66,9 @@ class Camera(unittest.TestCase):
             struct.pack_into('<Q32sQQQQ', blob, 232 + i * 72, i + 1, name, 0, 0,
                              offset, 16 if i < 2 else 8)
         struct.pack_into('<16s16sQQ', blob, data, b'TEST', b'TEST', 0x210, 0)
-        parse = camera['sensor_fields']
+        def parse(data):
+            return camera['sensor_fields'](camera['sensor_records'](data))
+
         self.assertEqual(parse(bytes(blob)), ('TEST', 0x210, 0))
         for index in (0, 28, 32, 152, 176, 232, 232 + 56, data + 16):
             changed = bytearray(blob)
@@ -75,6 +77,44 @@ class Camera(unittest.TestCase):
                 parse(bytes(changed))
         with self.assertRaises(ValueError):
             parse(blob[:100])
+
+    def test_camera_slot(self):
+        def config(value):
+            return b'moduleConfiguration', struct.pack('<Q360x', value)
+
+        slot = camera['camera_slot']
+        rows = {1: config(0x301)}
+        self.assertEqual(slot(rows, 3), (0x301, 3))
+        for bad in ({}, {1: config(0x201)}, {1: config(0x10301)},
+                    {1: config(0x301), 2: config(0x301)}):
+            with self.assertRaises(ValueError):
+                slot(bad, 3)
+
+    def test_mixed_phy(self):
+        def mode(ref=3, fps=238.32, lanes=4, phase=0):
+            return struct.pack('<3Q56xdQ16x2Q224x', 0, 1, ref, fps, lanes, 34, phase)
+
+        def image(bits):
+            return b'streamConfiguration', struct.pack('<8Q', 0, 43, 0, 0, 720, 700, bits, 1)
+
+        rows = {
+            1: (b'resolutionInfo', struct.pack('<4Q', 0, 0, 2, 2)),
+            2: (b'resolutionData', mode() + mode(4, 330, 3, 1)),
+            3: image(10), 4: image(10),
+        }
+        parse = camera['sensor_modes']
+        self.assertEqual(parse(rows, 0x3210), [
+            'mode=0 720x700 RAW10 238.32 fps D-PHY 4 lanes settleTimeNs=34',
+            'mode=1 720x700 RAW10 330 fps C-PHY 3 trios settleTimeNs=34',
+        ])
+        for bad in (mode(ref=0), mode(ref=2), mode(phase=1), mode(phase=2),
+                    mode(lanes=0), mode(fps=float('nan')), b''):
+            with self.assertRaises(ValueError):
+                parse(rows | {2: (b'resolutionData', mode() + bad)}, 0x3210)
+        with self.assertRaises(ValueError):
+            parse(rows | {4: image(12)}, 0x3210)
+        with self.assertRaises(ValueError):
+            parse(rows, 0x2210)
 
     def test_rails(self):
         props = {'cam_vio-supply': (12,), 'cam-vreg-name': ['cam_vio']}

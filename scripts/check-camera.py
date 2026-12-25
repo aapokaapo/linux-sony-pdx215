@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Compare Sony camera module descriptions in local, unpacked PDX215 DTBOs."""
 import argparse
+import math
 from pathlib import Path
 import re
 import struct
@@ -239,8 +240,8 @@ MODULES = {
 }
 
 
-def sensor_fields(blob):
-    """Read the three relevant fields of Sony's Chromatix 2.0 module layout."""
+def sensor_records(blob):
+    """Index the one-based records of Sony's Chromatix 2.0 module layout."""
     if (len(blob) < 232 or blob[:28] != b'QTI Chromatix Header'.ljust(28, b'\0')
             or struct.unpack_from('<III', blob, 28) != (len(blob), 2, 0)
             or struct.unpack_from('<II', blob, 152) != (160, 3)):
@@ -252,36 +253,102 @@ def sensor_fields(blob):
             or table + size != data or data + length != tail or tail + end != len(blob)):
         raise ValueError('Invalid sensor module sections')
 
-    names = []
-    values = {}
+    rows = {}
+    cursor = 0
     for index, row in enumerate(record.iter_unpack(blob[table:data]), 1):
         number, raw, _, _, offset, count = row
-        if number != index or offset + count > length:
+        if number != index or offset != cursor or offset + count > length:
             raise ValueError(f'Invalid sensor record {index}')
-        key = raw.rstrip(b'\0')
+        rows[index] = raw.rstrip(b'\0'), blob[data + offset:data + offset + count]
+        cursor += count
+    if cursor != length:
+        raise ValueError('Incomplete sensor record table')
+    return rows
+
+
+def sensor_fields(rows):
+    names = []
+    values = {}
+    for key, payload in rows.values():
         if key == b'sensorName':
-            if count != 16:
+            if len(payload) != 16:
                 raise ValueError('Invalid sensor name length')
-            names.append(blob[data + offset:data + offset + count].rstrip(b'\0').decode('ascii'))
+            names.append(payload.rstrip(b'\0').decode('ascii'))
         elif key in (b'laneAssign', b'isComboMode'):
-            if count != 8 or key in values:
+            if len(payload) != 8 or key in values:
                 raise ValueError(f'Invalid sensor field {key!r}')
-            values[key], = struct.unpack_from('<Q', blob, data + offset)
+            values[key], = struct.unpack('<Q', payload)
     if len(names) != 2 or names[0] != names[1] or len(values) != 2:
         raise ValueError('Inconsistent sensor module fields')
     return names[0], values[b'laneAssign'], values[b'isComboMode']
 
 
+def single_record(rows, key, size):
+    matches = [data for name, data in rows.values() if name == key]
+    if len(matches) != 1 or len(matches[0]) != size:
+        raise ValueError(f'Expected one {size}-byte {key!r} record')
+    return matches[0]
+
+
+def camera_slot(rows, index):
+    # Sony HAL extracts CSIPHYSlotInfo from the upper byte of the 16-bit ID.
+    config = single_record(rows, b'moduleConfiguration', 46 * 8)
+    camera_id, = struct.unpack_from('<Q', config)
+    slot = camera_id >> 8
+    if slot >= 6 or slot != index:
+        raise ValueError(f'CSIPHY slot {slot} disagrees with DTBO module {index}')
+    return camera_id, slot
+
+
+def sensor_modes(rows, lane_map):
+    """Decode the inspected Sony resolutionData and primary image stream layout."""
+    mode = struct.Struct('<10Qd33Q')
+    stream = struct.Struct('<8Q')
+
+    def referenced(key, count, ref, layout):
+        name, data = rows.get(ref, (None, b''))
+        if not count or name != key or len(data) != count * layout.size:
+            raise ValueError(f'Invalid {key!r} reference {ref} or count {count}')
+        return layout.iter_unpack(data)
+
+    info = single_record(rows, b'resolutionInfo', 32)
+    _, _, count, ref = struct.unpack('<4Q', info)
+    modes = []
+    for i, fields in enumerate(referenced(b'resolutionData', count, ref, mode)):
+        streams = referenced(b'streamConfiguration', fields[1], fields[2], stream)
+        vc, dt, _, _, width, height, bits, kind = next(streams)
+        fps, lanes, settle, three_phase = fields[10:12] + fields[14:16]
+        if (vc != 0 or kind != 1 or (dt, bits) not in ((0x2b, 10), (0x2c, 12))
+                or not width or not height or not math.isfinite(fps) or fps <= 0):
+            raise ValueError(f'Invalid primary image in mode {i}')
+        if (three_phase not in (0, 1) or not 1 <= lanes <= 4 - three_phase
+                or not settle or len({lane_map >> (4 * n) & 15 for n in range(lanes)}) != lanes):
+            raise ValueError(f'Invalid CSI transport in mode {i}')
+        phy = f'C-PHY {lanes} trios' if three_phase else f'D-PHY {lanes} lanes'
+        modes.append(f'mode={i} {width}x{height} RAW{bits} {fps:g} fps '
+                     f'{phy} settleTimeNs={settle}')
+    return modes
+
+
 def check_modules(directory, records):
-    if {row[1] for row in records} != MODULES.keys():
+    indices = {row[1]: row[0] for row in records}
+    if indices.keys() != MODULES.keys():
         raise ValueError('Unexpected PDX215 sensor set')
     for name, (module, lane_map) in MODULES.items():
         path = directory / f'com.sony.sensormodule.{module}.bin'
         with path.open('rb') as stream:
             blob = stream.read(1024 * 1024 + 1)
-        if len(blob) > 1024 * 1024 or sensor_fields(blob) != (name, lane_map, 0):
+        if len(blob) > 1024 * 1024:
+            raise ValueError(f'Oversized module {path}')
+        rows = sensor_records(blob)
+        if sensor_fields(rows) != (name, lane_map, 0):
             raise ValueError(f'Unexpected module identity or lane settings in {path}')
-        print(f'{name} {module} laneAssign={lane_map:#06x} isComboMode=0')
+        camera_id, slot = camera_slot(rows, indices[name])
+        modes = sensor_modes(rows, lane_map)
+        print(f'{name} {module} laneAssign={lane_map:#06x} isComboMode=0 '
+              f'cameraId={camera_id:#06x} CSIPHY={slot}')
+        for mode in modes:
+            print(' ', mode)
 
 
 def main():
