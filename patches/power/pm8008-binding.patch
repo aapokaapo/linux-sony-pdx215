@@ -1,0 +1,25 @@
+diff --git a/Documentation/devicetree/bindings/mfd/qcom,pm8008.yaml b/Documentation/devicetree/bindings/mfd/qcom,pm8008.yaml
+--- a/Documentation/devicetree/bindings/mfd/qcom,pm8008.yaml
++++ b/Documentation/devicetree/bindings/mfd/qcom,pm8008.yaml
+@@ -83,6 +83,13 @@
+       "^ldo[1-7]$":
+         type: object
+         $ref: /schemas/regulator/regulator.yaml#
++        properties:
++          qcom,min-dropout-microvolt:
++            description: |
++              Minimum input-to-output voltage difference at the board's
++              supported load. Omit to use the driver's default for this LDO.
++            minimum: 70000
++            maximum: 300000
+         unevaluatedProperties: false
+ 
+ required:
+@@ -146,6 +153,7 @@
+         regulators {
+           ldo1 {
+             regulator-name = "vreg_l1";
++            qcom,min-dropout-microvolt = <100000>;
+             regulator-min-microvolt = <950000>;
+             regulator-max-microvolt = <1300000>;
+           };

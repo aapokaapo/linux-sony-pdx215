@@ -126,6 +126,30 @@ Sony nodes lack interrupt trigger information. Confirm the trigger
 before declaring the PMICs. The upstream driver requires an IRQ and
 claims the second I2C address itself.
 
+The PM8008 MFD and regulator drivers are built in. There are no active
+PM8008 nodes. Sony sets both interrupt pins as inputs with pull-ups.
+That does not establish the interrupt trigger. The seven PM8008 examples
+in the pinned kernel use rising edges on other boards.
+
+The merged-tree check verifies the fourteen Sony dropout values and
+compares each regulator's maximum output plus dropout with the maximum
+of its upstream supply. This is a static check of voltage constraints.
+It does not measure the actual load, input voltage or available current.
+
+| Minimum dropout (mV) | L1 | L2 | L3 | L4 | L5 | L6 | L7 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| PM8008i | 224 | 150 | 200 | 200 | 70 | 200 | 200 |
+| PM8008j | 100 | 225 | 70 | 70 | 200 | 200 | 200 |
+
+[The Sony driver](https://github.com/sonyxperiadev/kernel-copyleft/blob/a5e4c8edf6ad6b90bad0029c8dba7b25b96ccbdd/drivers/regulator/qcom_pm8008-regulator.c#L697)
+reads `qcom,min-dropout-voltage` in microvolts. The local Linux binding
+uses `qcom,min-dropout-microvolt` on individual LDO nodes. For SUN08BS0,
+PM8008j L1 requires 1200 mV plus 100 mV, within S12's 1360 mV ceiling.
+The upstream 225 mV default would request 1425 mV. L2 retains 225 mV.
+The local parser accepts 70–300 mV, covering the observed board and
+upstream values. Missing or invalid settings keep the driver default.
+The binding support takes effect only when a board supplies the property.
+
 The Sony SM8350 capture layout has six CSIPHY v1.2.3 blocks. Each of
 the three full VFE580 blocks contains CSID at offset 0x1200 and lists
 the same additional range at 0xac42000 (size 0x8000). Each of the two

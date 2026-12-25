@@ -59,6 +59,11 @@ def check_power(read, cells):
         if cells(module, supply + '-supply') != (handle(label),):
             raise ValueError(f'Unexpected switch consumer at {module}')
 
+    # Sony encodes board-specific minimum headroom in microvolts.
+    dropouts = {
+        'pm8008i': (224000, 150000, 200000, 200000, 70000, 200000, 200000),
+        'pm8008j': (100000, 225000, 70000, 70000, 200000, 200000, 200000),
+    }
     bus = symbol('qupv3_se13_i2c')
     for chip, address, pin in (('pm8008i', 8, 6), ('pm8008j', 12, 167)):
         pmic = f'{bus}/{chip}@{address:x}'
@@ -77,6 +82,25 @@ def check_power(read, cells):
             source = 'pm8350_s12' if chip == 'pm8008j' and group == 'l1_l2' else 'pm8350c_bob'
             if cells(regulators, f'vdd_{group}-supply') != (handle(source),):
                 raise ValueError(f'Unexpected input supply for {chip} {group}')
+            ceiling, = cells(symbol(source), 'regulator-max-microvolt')
+            for output in group.split('_'):
+                number = int(output[1:])
+                ldo = symbol(f'{chip}_{output}')
+                if ldo != f'{regulators}/regulator@{0x3f00 + 0x100 * number:x}':
+                    raise ValueError(f'Wrong regulator address for {chip} {output}')
+                dropout, = cells(ldo, 'qcom,min-dropout-voltage')
+                maximum, = cells(ldo, 'regulator-max-microvolt')
+                if dropout != dropouts[chip][number - 1]:
+                    raise ValueError(f'Unexpected dropout at {ldo}')
+                if maximum + dropout > ceiling:
+                    raise ValueError(f'{source} cannot supply {ldo} at maximum voltage')
+
+    sensor = symbol('sony_camera_module_2')
+    if cells(sensor, 'cam_vdig-supply') != (handle('pm8008j_l1'),):
+        raise ValueError('Unexpected SUN08BS0 digital supply')
+    step = sensor + '/SUN08BS0/power_on'
+    if cells(step, 'cam_vdig')[1] != 1200:
+        raise ValueError('Unexpected SUN08BS0 digital voltage')
 
 
 def providers(path, symbols):
@@ -206,7 +230,7 @@ def main():
         for label, steps in [('on', on), ('off', off)]:
             print(' ', label, ' '.join(cmd for cmd, _ in steps))
     if args.base:
-        print('PDX215: 4 camera switches and both PM8008 reset and input routes verified')
+        print('PDX215: 4 camera switches and both PM8008 reset routes and 14 LDO margins verified')
         print('SM8350: 6 CSIPHY, 3 full and 2 Lite VFE/CSID pairs verified')
     print(f'Validated {len(files)} overlay(s) offline')
 
