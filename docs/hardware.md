@@ -275,3 +275,18 @@ interrupt for a five-second relative alarm while awake. A separate s2idle
 attempt ended in an unexpected reboot. No cause was recorded. Avoid
 automatic suspend pending successful staged PM tests and verified wake.
 Display blanking can be tested independently of system suspend.
+
+### Setting Linux RTC time on the Xperia
+
+On the PDX215 with the PMK8350 alarm and no direct clock writes, NVMEM
+offset or UEFI backing, the driver supports a volatile epoch offset.
+RTC_SET_TIME updates RAM under the RTC core lock and refuses to move an
+enabled alarm. The existing read and alarm paths apply the offset in
+opposite directions. No offset is committed on shutdown. The PMIC counter
+continues to run against its original epoch.
+
+The read-only attribute /sys/class/rtc/rtc0/device/volatile_offset
+reports the unsigned offset in seconds. Subtract it from since_epoch to
+obtain the original count. Distributions can associate that count with
+verified UTC and reapply the difference on the next boot. On other
+boards or firmware-backed clocks the attribute is absent.

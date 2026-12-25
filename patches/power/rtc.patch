@@ -1,0 +1,89 @@
+diff --git a/drivers/rtc/rtc-pm8xxx.c b/drivers/rtc/rtc-pm8xxx.c
+--- a/drivers/rtc/rtc-pm8xxx.c
++++ b/drivers/rtc/rtc-pm8xxx.c
+@@ -65,6 +65,7 @@
+  * @rtc_info:		qcom uefi rtc-info structure
+  * @nvmem_cell:		nvmem cell for offset
+  * @offset:		offset from epoch in seconds
++ * @volatile_offset: use a RAM-only epoch adjustment on Sagami
+  * @offset_dirty:	offset needs to be stored on shutdown
+  */
+ struct pm8xxx_rtc {
+@@ -78,6 +79,7 @@
+ 	struct qcom_uefi_rtc_info rtc_info;
+ 	struct nvmem_cell *nvmem_cell;
+ 	u32 offset;
++	bool volatile_offset;
+ 	bool offset_dirty;
+ };
+ 
+@@ -240,18 +242,51 @@
+ 	return 0;
+ }
+ 
++/* Userspace can recover the raw counter without writing PMIC storage. */
++static ssize_t volatile_offset_show(struct device *dev,
++				    struct device_attribute *attr, char *buf)
++{
++	struct pm8xxx_rtc *rtc_dd = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%u\n", READ_ONCE(rtc_dd->offset));
++}
++static DEVICE_ATTR_RO(volatile_offset);
++
++static struct attribute *pm8xxx_offset_attrs[] = {
++	&dev_attr_volatile_offset.attr,
++	NULL,
++};
++static const struct attribute_group pm8xxx_offset_group = {
++	.attrs = pm8xxx_offset_attrs,
++};
++
+ static int pm8xxx_rtc_update_offset(struct pm8xxx_rtc *rtc_dd, u32 secs)
+ {
+ 	u32 raw_secs;
+ 	u32 offset;
+ 	int rc;
+ 
+-	if (!rtc_dd->nvmem_cell && !rtc_dd->use_uefi)
++	if (!rtc_dd->nvmem_cell && !rtc_dd->use_uefi && !rtc_dd->volatile_offset)
+ 		return -ENODEV;
+ 
+ 	rc = pm8xxx_rtc_read_raw(rtc_dd, &raw_secs);
+ 	if (rc)
+ 		return rc;
++
++	if (rtc_dd->volatile_offset) {
++		const struct pm8xxx_rtc_regs *regs = rtc_dd->regs;
++		unsigned int ctrl;
++
++		/* The RTC core holds ops_lock. Never move an armed alarm. */
++		rc = regmap_read(rtc_dd->regmap, regs->alarm_ctrl, &ctrl);
++		if (rc)
++			return rc;
++		if (ctrl & regs->alarm_en)
++			return -EBUSY;
++
++		WRITE_ONCE(rtc_dd->offset, secs - raw_secs);
++		return 0;
++	}
+ 
+ 	offset = secs - raw_secs;
+ 
+@@ -633,6 +668,16 @@
+ 
+ 	platform_set_drvdata(pdev, rtc_dd);
+ 
++	/* Sagami has no writable RTC or firmware-provided offset cell. */
++	if (!rtc_dd->allow_set_time && !rtc_dd->nvmem_cell && !rtc_dd->use_uefi &&
++	    rtc_dd->regs == &pmk8350_regs && rtc_dd->alarm_irq &&
++	    of_machine_is_compatible("sony,pdx215-generic")) {
++		rtc_dd->volatile_offset = true;
++		rc = devm_device_add_group(&pdev->dev, &pm8xxx_offset_group);
++		if (rc)
++			return rc;
++	}
++
+ 	rtc_dd->rtc = devm_rtc_allocate_device(&pdev->dev);
+ 	if (IS_ERR(rtc_dd->rtc))
+ 		return PTR_ERR(rtc_dd->rtc);
