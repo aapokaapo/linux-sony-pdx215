@@ -16,6 +16,7 @@ check_binding() {
     git apply -p4 --directory="$stage/tree" --include="$stage/tree/$target" "$patch"
     dt-doc-validate "$stage/tree/$target"
 }
+check_binding i2c/qcom,i2c-cci.yaml patches/media/cci.patch
 check_binding media/qcom,sm8250-venus.yaml patches/media/venus.patch
 check_binding usb/gpio-sbu-mux.yaml patches/usb/sbu.patch
 check_binding watchdog/qcom-wdt.yaml patches/power/watchdog.patch

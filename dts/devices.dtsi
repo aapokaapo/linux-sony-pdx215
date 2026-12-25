@@ -28,7 +28,7 @@
 	};
 };
 
-// Camera clocks and resets only. No sensor rails or stream routes.
+// Camera clock controller. Sensor rails and capture remain unconfigured.
 &{/soc@0} {
 	camcc: clock-controller@ad00000 {
 		compatible = "qcom,sm8350-camcc";
@@ -45,3 +45,5 @@
 		#power-domain-cells = <1>;
 	};
 };
+
+#include "camera.dtsi"

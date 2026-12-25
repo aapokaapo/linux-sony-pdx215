@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <dt-bindings/clock/qcom,sm8350-camcc.h>
+
+// Sagami camera control buses only. Keep both controllers disabled until
+// the sensor supply sequencing and the matching capture path are ready.
+&soc {
+	cci0: cci@ac4f000 {
+		compatible = "qcom,sm8350-cci", "qcom,msm8996-cci";
+		reg = <0 0x0ac4f000 0 0x1000>;
+		interrupts = <GIC_SPI 460 IRQ_TYPE_EDGE_RISING>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		clocks = <&camcc CAM_CC_CAMNOC_AXI_CLK>,
+			 <&camcc CAM_CC_SLOW_AHB_CLK_SRC>,
+			 <&camcc CAM_CC_CPAS_AHB_CLK>,
+			 <&camcc CAM_CC_CCI_0_CLK>,
+			 <&camcc CAM_CC_CCI_0_CLK_SRC>;
+		clock-names = "camnoc_axi", "slow_ahb_src", "cpas_ahb",
+			      "cci", "cci_src";
+		pinctrl-0 = <&cci0_default>;
+		pinctrl-1 = <&cci0_sleep>;
+		pinctrl-names = "default", "sleep";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "disabled";
+
+		cci0_i2c0: i2c-bus@0 {
+			reg = <0>;
+			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		cci0_i2c1: i2c-bus@1 {
+			reg = <1>;
+			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+	};
+
+	cci1: cci@ac50000 {
+		compatible = "qcom,sm8350-cci", "qcom,msm8996-cci";
+		reg = <0 0x0ac50000 0 0x1000>;
+		interrupts = <GIC_SPI 271 IRQ_TYPE_EDGE_RISING>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		clocks = <&camcc CAM_CC_CAMNOC_AXI_CLK>,
+			 <&camcc CAM_CC_SLOW_AHB_CLK_SRC>,
+			 <&camcc CAM_CC_CPAS_AHB_CLK>,
+			 <&camcc CAM_CC_CCI_1_CLK>,
+			 <&camcc CAM_CC_CCI_1_CLK_SRC>;
+		clock-names = "camnoc_axi", "slow_ahb_src", "cpas_ahb",
+			      "cci", "cci_src";
+		pinctrl-0 = <&cci1_default>;
+		pinctrl-1 = <&cci1_sleep>;
+		pinctrl-names = "default", "sleep";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "disabled";
+
+		cci1_i2c0: i2c-bus@0 {
+			reg = <0>;
+			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		cci1_i2c1: i2c-bus@1 {
+			reg = <1>;
+			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+	};
+};
+
+&tlmm {
+	cci0_default: cci0-default-state {
+		pins = "gpio107", "gpio108", "gpio109", "gpio110";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	cci0_sleep: cci0-sleep-state {
+		pins = "gpio107", "gpio108", "gpio109", "gpio110";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	cci1_default: cci1-default-state {
+		pins = "gpio111", "gpio112", "gpio113", "gpio114";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	cci1_sleep: cci1-sleep-state {
+		pins = "gpio111", "gpio112", "gpio113", "gpio114";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+};

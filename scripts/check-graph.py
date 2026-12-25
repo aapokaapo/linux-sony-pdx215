@@ -165,4 +165,36 @@ if any(child.endswith('@48') for child in children):
 camcc = '/soc@0/clock-controller@ad00000'
 expect(camcc, 'compatible', 'qcom,sm8350-camcc', 's')
 expect(camcc, 'reg', '0 ad00000 0 10000')
+
+# Sagami has two masters per CCI. The first stage must not probe sensors.
+cam = get(camcc, 'phandle')
+for index, (address, irq) in enumerate((('ac4f000', 460), ('ac50000', 271))):
+    cci = '/soc@0/cci@' + address
+    expect(cci, 'compatible', 'qcom,sm8350-cci qcom,msm8996-cci', 's')
+    expect(cci, 'status', 'disabled', 's')
+    expect(cci, 'reg', f'0 {address} 0 1000')
+    expect(cci, 'interrupts', f'0 {irq:x} 1')
+    expect(cci, 'power-domains', f'{cam} 6')
+    clocks = (5, 118, 13, 8 + 2*index, 9 + 2*index)
+    expect(cci, 'clocks', ' '.join(f'{cam} {clk:x}' for clk in clocks))
+    expect(cci, 'clock-names', 'camnoc_axi slow_ahb_src cpas_ahb cci cci_src', 's')
+    expect(cci, 'pinctrl-names', 'default sleep', 's')
+    for num, (state, bias) in enumerate((('default', 'bias-pull-up'), ('sleep', 'bias-pull-down'))):
+        pins = f'{tlmm}/cci{index}-{state}-state'
+        expect(cci, f'pinctrl-{num}', get(pins, 'phandle'))
+        expect(pins, 'pins', ' '.join(f'gpio{107 + 4*index + i}' for i in range(4)), 's')
+        expect(pins, 'function', 'cci_i2c', 's')
+        expect(pins, 'drive-strength', '2')
+        if {p for p in props(pins) if p.startswith('bias-')} != {bias}:
+            raise ValueError(f'Unexpected CCI bias on {pins}')
+    buses = subprocess.check_output(['fdtget', '-l', dt, cci], text=True).splitlines()
+    if sorted(buses) != ['i2c-bus@0', 'i2c-bus@1']:
+        raise ValueError(f'Unexpected masters on {cci}')
+    for master in range(2):
+        bus = f'{cci}/i2c-bus@{master}'
+        expect(bus, 'reg', str(master))
+        expect(bus, 'clock-frequency', '186a0')
+        if subprocess.check_output(['fdtget', '-l', dt, bus]).strip():
+            raise ValueError(f'Unreviewed camera client on {bus}')
+print('PDX215 camera control buses verified (disabled)')
 print('PDX215 radio, flash, audio and touch checks passed')

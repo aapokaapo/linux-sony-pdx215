@@ -60,7 +60,41 @@ address in the device tree.
 | Internal speakers | Senary MI2S and two CS35L41 codecs with shared fault handling | Experimental low-level stereo verified on a provisioned XQ-BC52. Both outputs default to off. |
 | Torch and flash | PM8350C channels 1 and 4, off at startup, 100 mA total torch, 200 mA total flash, 100 ms maximum pulse | Verify at minimum brightness first, then test timeout, shutdown and thermal behavior. No synchronized camera strobe. |
 | Touch | Explicit post-boot AC3792 client with 10 ms input polling while open, ten slots and a bounded 64-record FIFO read | Confirm multitouch, release, wake, latency and power use before changing the boot default. |
-| Camera clocks | SM8350 CAMCC with its MMCX/MX votes, clocks, resets and power domains | Check clock provider probe. There are no camera capture nodes. |
+| Camera control | Built-in CAMCC and Qualcomm CCI drivers, two disabled controllers with two I2C masters each | Confirm timing and power sequencing before enabling any port. No image capture yet. |
+
+## Camera control buses
+
+The compiled tree describes CCI0 at 0xac4f000 (SPI 460) and CCI1 at
+0xac50000 (SPI 271). Both depend on the CAMCC Titan Top power domain.
+The existing CCI v2 driver matches through the MSM8996 fallback. Both
+controllers stay disabled and have no sensor clients. This keeps the
+control pins idle during bring-up. CCI carries control transactions.
+Image capture also requires the CSI PHY, CSID and VFE pipeline in CAMSS.
+
+The two inspected Sony overlays agree on these module descriptions.
+The address column uses Sony’s original encoding. Verify the conversion before assigning Linux I2C addresses.
+
+| Module | CCI.master | Sony address | ID register | Expected ID | Reset GPIO |
+| --- | --- | --- | --- | --- | --- |
+| SEM12BC2 | 0.0 | 0x34 | 0x16 | 0x0557 | 17 |
+| LGI12BS0 | 0.1 | 0x20 | 0x16 | 0x0663 | 16 |
+| SUN08BS0 | 1.0 | 0x20 | 0x19 | 0x09 | 106 |
+| SEM12BS7 | 1.1 | 0x20 | 0x16 | 0x0363 | 117 |
+| SUNHQCN1 | 1.0 | 0x34 | 0x01 | 0x31 | 158 |
+
+Use `python3 scripts/check-camera.py first.dtbo second.dtbo` with local
+unpacked Sony overlays containing symbols. The tool uses `fdtget` and
+compares module routes, IDs, GPIO maps, 24 MHz master clocks and power
+sequences offline. It never accesses the phone. For example, SEM12BS7
+changes reset before starting its clock. The other four start the clock
+first. Do not apply a shared power sequence to all five modules.
+
+The 100 kHz bus setting is a conservative starting point for later
+identification. Sony uses a 37.5 MHz CCI source with board-specific
+fast and fast-plus timing. Linux may select 19.2 MHz in standard mode.
+Verify the actual CCI rate and SCL waveform, PM8008 supply dependencies
+and module-specific reset delays before probing. The IDs in the table
+come from firmware. Physical sensor identification is pending.
 
 ## Experimental USB-C DisplayPort
 
