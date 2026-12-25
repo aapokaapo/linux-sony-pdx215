@@ -162,11 +162,26 @@ A nonzero offset reuses the parent VFE mapping. A zero offset requests
 a separate named resource. This preserves the SM8250 layout and allows
 a third full VFE on SM8350 without treating index 2 as Lite.
 
-Run `python3 tests/camss.py` to exercise the driver helper with simulated
-memory windows for both layouts. The SM8350 layout is a test fixture.
-The driver still needs CSID and VFE resources, validated Titan 580 operations
-and a device-tree match before it can bind on this phone. Registration
-in an ARM64 VM does not exercise hardware or capture frames.
+The staged `csid_res_8350` table pairs decoders 0–2 with full VFEs
+and 3–4 with Lite VFEs. Each decoder uses its parent's mapping and a
+separate interrupt. Both Lite decoders share a clock pair. Their
+receiver gate inherits the shared source rate. Fixed-rate failures
+now abort decoder startup before the IRQ or register access.
+
+| Decoder | Parent base | Decoder base | Decoder SPI | Parent SPI |
+| --- | --- | --- | --- | --- |
+| 0 | 0xacb4000 | 0xacb5200 | 464 | 465 |
+| 1 | 0xacc3000 | 0xacc4200 | 466 | 467 |
+| 2 | 0xacef000 | 0xacf0200 | 640 | 641 |
+| 3 | 0xacd9000 | 0xacd9200 | 468 | 469 |
+| 4 | 0xacdb200 | 0xacdb400 | 359 | 360 |
+
+Run `python3 tests/camss.py` with the pinned kernel checkout to test
+the decoder descriptors, clock errors and simulated register windows.
+The disabled CAMSS node describes the local gates and power domains.
+The VFE driver resources, shared bus dependencies, Titan 580 top
+configuration and device-tree match remain open. No frames have been
+captured on hardware.
 
 The full VFE580 uses three raw data interfaces (RDI) with bus clients
 23–25 and completion groups 11–13. Lite uses four with clients and
@@ -229,8 +244,8 @@ D-PHY calculation returns 21. Using the receiver clock would give 31.
 The experimental `csiphy_ops_sm8350` implements non-combo D-PHY
 programming for two or four straight, unflipped data lanes.
 The six entries in `csiphy_res_8350` pair each receiver with its timer
-and use the Linux CAMSS supply convention. The disabled node in
-`dts/camera.dtsi` maps six 8 KiB windows, six rising-edge interrupts,
+and use the Linux CAMSS supply convention. For the PHYs, the disabled
+node in `dts/camera.dtsi` maps six 8 KiB windows, six rising-edge interrupts,
 twelve clock gates and the Titan Top power domain.
 
 | Linux supply | Sony supply | Regulator | Voltage | Load per powered receiver |
@@ -246,8 +261,8 @@ controls. The final power release drops the clocks and runtime PM
 before releasing the last supply vote. A failed supply release is
 retried before the next vote.
 
-The receiver table is staged without an SM8350 driver match. The
-capture pipeline still lacks the Titan 580 resources and sensor links.
+The receiver and decoder tables are staged without an SM8350 driver
+match. The capture pipeline still lacks VFE operations and sensor links.
 Camera capture stays disabled. Before enabling it, validate regulator
 and clock dependencies, reset behavior, interrupt masks and the computed
 settle count against measured link timing. The C-PHY modes remain

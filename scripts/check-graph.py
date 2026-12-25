@@ -187,14 +187,31 @@ cam = get(camcc, 'phandle')
 receiver = '/soc@0/camss@ac6a000'
 expect(receiver, 'compatible', 'qcom,sm8350-camss', 's')
 expect(receiver, 'status', 'disabled', 's')
-expect(receiver, 'power-domains', f'{cam} 6')
-names = [f'csiphy{i}' for i in range(6)]
-for prop in ('reg-names', 'interrupt-names'):
-    expect(receiver, prop, ' '.join(names), 's')
-expect(receiver, 'reg', ' '.join(f'0 {0xac6a000 + i * 0x2000:x} 0 2000' for i in range(6)))
-expect(receiver, 'interrupts', ' '.join(f'0 {irq:x} 1' for irq in (477, 478, 479, 448, 122, 89)))
-expect(receiver, 'clock-names', ' '.join(f'{name} {name}_timer' for name in names), 's')
-expect(receiver, 'clocks', ' '.join(f'{cam} {27+i:x} {cam} {15+2*i:x}' for i in range(6)))
+expect(receiver, 'power-domains', ' '.join(f'{cam} {pd}' for pd in (3, 4, 5, 6)))
+expect(receiver, 'power-domain-names', 'ife0 ife1 ife2 top', 's')
+phys = [f'csiphy{i}' for i in range(6)]
+vfes = ['vfe0', 'vfe1', 'vfe2', 'vfe_lite0', 'vfe_lite1']
+windows = [(0xac6a000 + i * 0x2000, 0x2000) for i in range(6)]
+windows += [(0xacb4000, 0xd000), (0xacc3000, 0xd000), (0xacef000, 0xd000),
+            (0xacd9000, 0x2200), (0xacdb200, 0x2200)]
+expect(receiver, 'reg-names', ' '.join(phys + vfes), 's')
+expect(receiver, 'reg', ' '.join(f'0 {base:x} 0 {size:x}' for base, size in windows))
+irqs = [477, 478, 479, 448, 122, 89, 465, 467, 641, 469, 360, 464, 466, 640, 468, 359]
+expect(receiver, 'interrupt-names', ' '.join(phys + vfes + [f'csid{i}' for i in range(5)]), 's')
+expect(receiver, 'interrupts', ' '.join(f'0 {irq:x} 1' for irq in irqs))
+gates = {}
+for i, name in enumerate(phys):
+    gates[name] = 27 + i
+    gates[name + '_timer'] = 15 + 2 * i
+for i in range(3):
+    for j, suffix in enumerate(('_ahb', '_areg', '_axi', '', None, '_cphy_rx', '_csid')):
+        if suffix is not None:
+            gates[f'vfe{i}' + suffix] = 38 + 9 * i + j
+gates.update(vfe_lite_ahb=64, vfe_lite_axi=65, vfe_lite=66, vfe_lite_cphy_rx=68, vfe_lite_csid=69)
+gate_names = subprocess.check_output(['fdtget', '-ts', dt, receiver, 'clock-names'], text=True).split()
+if len(gate_names) != len(gates) or set(gate_names) != gates.keys():
+    raise ValueError('Missing or duplicate CAMSS gate')
+expect(receiver, 'clocks', ' '.join(f'{cam} {gates[name]:x}' for name in gate_names))
 for rail, number, low, high in [('phy', 5, 880000, 888000), ('pll', 6, 1200000, 1208000)]:
     regulator = f'/soc@0/rsc@18200000/regulators-0/ldo{number}'
     expect(receiver, f'vdda-{rail}-supply', get(regulator, 'phandle'))

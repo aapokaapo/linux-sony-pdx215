@@ -12,7 +12,27 @@ diff --git a/drivers/media/platform/qcom/camss/camss-csid.c b/drivers/media/plat
  #define CSID_HW_VERSION		0x0
  #define		HW_VERSION_STEPPING	0
  #define		HW_VERSION_REVISION	16
-@@ -1086,6 +1082,27 @@
+@@ -579,7 +575,7 @@
+ 				j = clock->nfreqs - 1;
+ 
+ 			rate = clk_round_rate(clock->clk, clock->freq[j]);
+-			if (rate < 0) {
++			if (rate <= 0) {
+ 				dev_err(dev, "clk round rate failed: %ld\n",
+ 					rate);
+ 				return -EINVAL;
+@@ -591,7 +587,9 @@
+ 				return ret;
+ 			}
+ 		} else if (clock->nfreqs) {
+-			clk_set_rate(clock->clk, clock->freq[0]);
++			ret = clk_set_rate(clock->clk, clock->freq[0]);
++			if (ret < 0)
++				return ret;
+ 		}
+ 	}
+ 
+@@ -1086,6 +1084,27 @@
  	.s_ctrl = csid_s_ctrl,
  };
  
@@ -40,7 +60,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss-csid.c b/drivers/media/plat
  /*
   * msm_csid_subdev_init - Initialize CSID device structure and resources
   * @csid: CSID device
-@@ -1101,11 +1118,9 @@
+@@ -1101,11 +1120,9 @@
  	struct platform_device *pdev = to_platform_device(dev);
  	int i, j;
  	int ret;
@@ -52,7 +72,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss-csid.c b/drivers/media/plat
  	csid->res = &res->csid;
  
  	if (dev_WARN_ONCE(dev, !csid->res->parent_dev_ops,
-@@ -1115,24 +1130,9 @@
+@@ -1115,24 +1132,9 @@
  
  	csid->res->hw_ops->subdev_init(csid);
  
@@ -94,7 +114,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss-csid.h b/drivers/media/plat
 diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
 --- a/drivers/media/platform/qcom/camss/camss.c
 +++ b/drivers/media/platform/qcom/camss/camss.c
-@@ -2203,6 +2203,34 @@
+@@ -2203,6 +2203,60 @@
  	},
  };
  
@@ -126,10 +146,36 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
 +
 +#undef SM8350_CSIPHY
 +
++/* Each Titan 580 decoder uses a window inside its corresponding VFE. */
++#define SM8350_CSID(n, parent, lite) { \
++	.clock = { parent "_csid", parent "_cphy_rx" }, \
++	.clock_rate = { { 400000000 }, { (lite) ? 0 : 400000000 } }, \
++	.interrupt = { "csid" #n }, \
++	.csid = { \
++		.id = (n), \
++		.vfe_offset = (lite) ? 0x200 : 0x1200, \
++		.is_lite = (lite), \
++		.frame_sync_en = true, \
++		.hw_ops = &csid_ops_gen2, \
++		.parent_dev_ops = &vfe_parent_dev_ops, \
++		.formats = &csid_formats_gen2, \
++	}, \
++}
++
++static const struct camss_subdev_resources csid_res_8350[] __maybe_unused = {
++	SM8350_CSID(0, "vfe0", false),
++	SM8350_CSID(1, "vfe1", false),
++	SM8350_CSID(2, "vfe2", false),
++	SM8350_CSID(3, "vfe_lite", true),
++	SM8350_CSID(4, "vfe_lite", true),
++};
++
++#undef SM8350_CSID
++
  static const struct camss_subdev_resources csiphy_res_8250[] = {
  	/* CSIPHY0 */
  	{
-@@ -2322,6 +2350,7 @@
+@@ -2322,6 +2376,7 @@
  		.interrupt = { "csid0" },
  		.csid = {
  			.id = 0,
@@ -137,7 +183,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
  			.parent_dev_ops = &vfe_parent_dev_ops,
-@@ -2341,6 +2370,7 @@
+@@ -2341,6 +2396,7 @@
  		.interrupt = { "csid1" },
  		.csid = {
  			.id = 1,
@@ -145,7 +191,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
  			.parent_dev_ops = &vfe_parent_dev_ops,
-@@ -2359,6 +2389,7 @@
+@@ -2359,6 +2415,7 @@
  		.interrupt = { "csid2" },
  		.csid = {
  			.id = 2,
@@ -153,7 +199,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.is_lite = true,
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
-@@ -2378,6 +2409,7 @@
+@@ -2378,6 +2435,7 @@
  		.interrupt = { "csid3" },
  		.csid = {
  			.id = 3,

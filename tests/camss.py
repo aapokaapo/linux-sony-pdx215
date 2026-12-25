@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Run the CAMSS register mapping helper against full and Lite VFE layouts."""
 from pathlib import Path
+import os
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -15,23 +17,45 @@ assert 'csid->base = csid_map_registers(csid, pdev, res);' in added
 offsets = re.findall(r'\.id = (\d+),\n\+\s+\.vfe_offset = (0x[0-9a-f]+),', diff)
 assert offsets == [('0', '0x1200'), ('1', '0x1200'), ('2', '0x200'), ('3', '0x200')]
 
-table = added[added.index('#define SM8350_CSIPHY'):added.index('#undef SM8350_CSIPHY')]
+table = added[added.index('#define SM8350_CSIPHY'):added.index('#undef SM8350_CSID')]
 stub = r'''
 #include <assert.h>
 #include <errno.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdbool.h>
+typedef uint64_t u64;
+typedef int64_t s64;
+struct device { int dummy; };
+struct camss_clock { const char *name; int nfreqs; unsigned freq[1]; int clk; };
+struct csid_format_info { int bpp; };
+static const struct csid_format_info fmt_stub = {10};
+static int csid_ops_gen2, csid_formats_gen2, failed_clock, set_calls;
+static long rounded;
+#define csid_get_fmt_entry(...) (&fmt_stub)
+#define camss_get_link_freq(entity,bpp,lanes) ((void)(bpp), 100000000)
+#define camss_add_clock_margin(rate) ((void)(rate))
+#define dev_err(d,...) ((void)(d))
+#define clk_round_rate(clk,rate) rounded
+static int clk_set_rate(int clk, unsigned rate)
+{
+    assert(rate == 400000000);
+    set_calls++;
+    return clk == failed_clock ? -EIO : 0;
+}
 #define __maybe_unused
 static int csiphy_ops_sm8350, csiphy_formats_sdm845;
 #define __iomem
 #define ERR_PTR(n) ((void *)(intptr_t)(n))
 #define IS_ERR_OR_NULL(p) (!(p) || (uintptr_t)(p) >= (uintptr_t)-4095)
-struct camss { void *base[5]; };
+struct camss { void *base[5]; struct device *dev; };
 struct parent_dev_ops { void *(*get_base_address)(struct camss *, int); };
 struct csid_subdev_resources {
     const struct parent_dev_ops *parent_dev_ops;
     unsigned vfe_offset;
+    int id, is_lite, frame_sync_en;
+    int *hw_ops, *formats;
 };
 struct camss_subdev_resources {
     const char *reg[1];
@@ -44,7 +68,8 @@ struct camss_subdev_resources {
 struct csid_device {
     struct camss *camss;
     const struct csid_subdev_resources *res;
-    int index;
+    int index, nclocks;
+    struct camss_clock clock[2];
 };
 struct platform_device { void *named; };
 static int named_calls, parent_calls;
@@ -61,6 +86,7 @@ static void *devm_platform_ioremap_resource_byname(struct platform_device *p, co
     named_calls++;
     return p->named;
 }
+static const struct parent_dev_ops vfe_parent_dev_ops = {parent};
 '''
 test = r'''
 int main(void)
@@ -68,9 +94,9 @@ int main(void)
     static unsigned char windows[5][0xd000];
     struct camss cam = {0};
     struct parent_dev_ops ops = {parent};
-    struct camss_subdev_resources res = {.reg={"csid0"}, .csid={&ops, 0}};
+    struct camss_subdev_resources res = {.reg={"csid0"}, .csid={.parent_dev_ops=&ops}};
     struct platform_device dev = {windows[0]};
-    struct csid_device c = {&cam, &res.csid, 0};
+    struct csid_device c = {.camss=&cam, .res=&res.csid};
     const int full[] = {2, 3};
 
     _Static_assert(sizeof(csiphy_res_8350)/sizeof(csiphy_res_8350[0]) == 6, "PHY count");
@@ -89,6 +115,41 @@ int main(void)
         assert(r->csiphy.formats == &csiphy_formats_sdm845);
     }
 
+    _Static_assert(sizeof(csid_res_8350)/sizeof(csid_res_8350[0]) == 5, "CSID count");
+    for (int i = 0; i < 5; i++) {
+        const struct camss_subdev_resources *r = &csid_res_8350[i];
+        char irq[16], prefix[16], name[32];
+        snprintf(irq, sizeof(irq), "csid%d", i);
+        snprintf(prefix, sizeof(prefix), "vfe%d", i);
+        if (i >= 3) strcpy(prefix, "vfe_lite");
+        assert(!r->reg[0] && !strcmp(r->interrupt[0], irq));
+        assert(r->csid.id == i && r->csid.is_lite == (i >= 3));
+        assert(r->csid.frame_sync_en && r->csid.hw_ops == &csid_ops_gen2);
+        assert(r->csid.formats == &csid_formats_gen2);
+        assert(r->csid.parent_dev_ops == &vfe_parent_dev_ops);
+        c.nclocks = 2;
+        for (int j = 0; j < 2; j++) {
+            snprintf(name, sizeof(name), "%s_%s", prefix, j ? "cphy_rx" : "csid");
+            assert(!strcmp(r->clock[j], name));
+            unsigned rate = r->clock_rate[j][0];
+            assert(rate == (i >= 3 && j ? 0 : 400000000));
+            c.clock[j] = (struct camss_clock){r->clock[j], !!rate, {rate}, j+1};
+        }
+        int votes = i < 3 ? 2 : 1;
+        for (failed_clock = 0; failed_clock <= votes; failed_clock++) {
+            set_calls = 0;
+            assert(csid_set_clock_rates(&c) == (failed_clock ? -EIO : 0));
+            assert(set_calls == (failed_clock ? failed_clock : votes));
+        }
+    }
+    c.nclocks = 1;
+    c.clock[0].name = "csi0";
+    failed_clock = set_calls = 0;
+    rounded = 0;
+    assert(csid_set_clock_rates(&c) == -EINVAL && !set_calls);
+    rounded = 400000000;
+    assert(!csid_set_clock_rates(&c) && set_calls == 1);
+
     assert(csid_map_registers(&c, &dev, &res) == windows[0]);
     dev.named = ERR_PTR(-EBUSY);
     assert(csid_map_registers(&c, &dev, &res) == ERR_PTR(-EBUSY));
@@ -98,7 +159,7 @@ int main(void)
             c.index = i;
             cam.base[i] = windows[i];
             res.csid.vfe_offset = i < full[soc] ? 0x1200 : 0x200;
-            assert(csid_map_registers(&c, &dev, &res) ==
+            assert(csid_map_registers(&c, &dev, soc ? &csid_res_8350[i] : &res) ==
                    windows[i] + (i < full[soc] ? 4608 : 512));
         }
     }
@@ -113,8 +174,17 @@ int main(void)
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
-    exe = Path(tmp) / 'camss'
+    repo = root if (root / 'kernel.version').exists() else root.parent
+    source = Path(os.environ.get('LINUX_SRC', repo / 'linux-next'))
+    work = Path(tmp)
+    for name in ('camss.c', 'camss-csid.c', 'camss-csid.h'):
+        shutil.copyfile(source / 'drivers/media/platform/qcom/camss' / name, work / name)
+    subprocess.run(['git', 'apply', '-p6', patch], cwd=work, check=True)
+    core = (work / 'camss-csid.c').read_text()
+    start = core.index('static int csid_set_clock_rates(')
+    clocks = core[start:core.index('\n}', start) + 2]
+    exe = work / 'camss'
     subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-o', exe],
-                   input=stub + table + helper + test, text=True, check=True)
+                   input=stub + table + clocks + helper + test, text=True, check=True)
     subprocess.run([exe], check=True)
-print('CAMSS: six SM8350 PHY descriptors, named CSID, 4 Titan 480 and 5 Titan 580 windows and parent errors OK')
+print('CAMSS: six PHY and five CSID descriptors, clock errors, named CSID, 4 Titan 480 and 5 Titan 580 windows and parent errors OK')

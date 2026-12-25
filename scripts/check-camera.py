@@ -66,6 +66,29 @@ def check_power(read, cells):
                 or cells(node, 'rgltr-load-current') != (0, 54000, 96400)):
             raise ValueError(f'Unexpected CSIPHY supplies at {node}')
 
+    # Full decoders share a domain with the corresponding IFE. Both Lite
+    # pairs use the same local gates and only the Titan Top domain.
+    for i, suffix in enumerate(('0', '1', '2', '-lite0', '-lite1')):
+        lite = i >= 3
+        start = 38 + 9 * i
+        ife = (64, 65, 67, 66) if lite else tuple(start + k for k in (0, 1, 4, 3, 2))
+        csid = ((70, 69, 14, 68, 67, 64, 66) if lite else
+                (start + 7, start + 6, 14, start + 5, *ife[2:4], ife[1], ife[0], ife[4]))
+        for kind, gates in [('ife', ife), ('csid', csid)]:
+            node = '/soc/qcom,' + kind + suffix
+            if (cells(node, 'camss-supply') != (titan,)
+                    or cells(node, 'clocks') != tuple(v for gate in gates for v in (cc, gate))):
+                raise ValueError(f'Unexpected Titan clock or supply at {node}')
+            if not lite and cells(node, f'ife{i}-supply') != (handle(f'cam_cc_ife_{i}_gdsc'),):
+                raise ValueError(f'Unexpected IFE domain at {node}')
+            rates = cells(node, 'clock-rates')
+            core = 4 if kind == 'csid' else 2
+            expected = (400, 480, 480, 480, 480) if lite else (338, 475, 600, 720, 720)
+            if (len(rates) != 5 * len(gates)
+                    or rates[core::len(gates)] != tuple(v * 1000000 for v in expected)
+                    or (kind == 'csid' and rates[::len(gates)] != (400000000,) * 5)):
+                raise ValueError(f'Unexpected Titan clock rates at {node}')
+
     for index, bank, pin in (
         (0, 'pm8350c_gpios', 9),
         (1, 'tlmm', 166),
