@@ -1,0 +1,80 @@
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe-480.c b/drivers/media/platform/qcom/camss/camss-vfe-480.c
+--- a/drivers/media/platform/qcom/camss/camss-vfe-480.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe-480.c
+@@ -88,8 +88,6 @@
+ #define RDI_WM(n)			((vfe_is_lite(vfe) ? 0 : 23) + (n))
+ #define RDI_COMP_GROUP(n)		((vfe_is_lite(vfe) ? 0 : 11) + (n))
+ 
+-#define MAX_VFE_OUTPUT_LINES	4
+-
+ static void vfe_global_reset(struct vfe_device *vfe)
+ {
+ 	writel_relaxed(IRQ_MASK_0_RESET_ACK, vfe->base + VFE_IRQ_MASK(0));
+@@ -162,7 +160,7 @@
+ 		writel(IRQ_MASK_0_RESET_ACK | IRQ_MASK_0_BUS_TOP_IRQ,
+ 		       vfe->base + VFE_IRQ_MASK(0));
+ 
+-	for (i = 0; i < MAX_VFE_OUTPUT_LINES; i++) {
++	for (i = 0; i < vfe->res->line_num; i++) {
+ 		/* Enable IRQ for newly added lines, but also keep already running lines's IRQ */
+ 		if (vfe->line[i].output.state == VFE_OUTPUT_RESERVED ||
+ 		    vfe->line[i].output.state == VFE_OUTPUT_ON) {
+@@ -202,13 +200,13 @@
+ 		writel_relaxed(status, vfe->base + VFE_BUS_IRQ_CLEAR(0));
+ 		writel_relaxed(1, vfe->base + VFE_BUS_IRQ_CLEAR_GLOBAL);
+ 
+-		for (i = 0; i < MAX_VFE_OUTPUT_LINES; i++) {
++		for (i = 0; i < vfe->res->line_num; i++) {
+ 			if (status & BUS_IRQ_MASK_0_RDI_RUP(vfe, i))
+ 				vfe_isr_reg_update(vfe, i);
+ 		}
+ 
+-		/* Loop through all WMs IRQs */
+-		for (i = 0; i < MSM_VFE_IMAGE_MASTERS_NUM; i++) {
++		/* Only the RDI groups have a corresponding VFE line. */
++		for (i = 0; i < vfe->res->line_num; i++) {
+ 			if (status & BUS_IRQ_MASK_0_COMP_DONE(vfe, RDI_COMP_GROUP(i)))
+ 				vfe_buf_done(vfe, i);
+ 		}
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe.c b/drivers/media/platform/qcom/camss/camss-vfe.c
+--- a/drivers/media/platform/qcom/camss/camss-vfe.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe.c
+@@ -432,7 +432,8 @@
+  */
+ void vfe_buf_done(struct vfe_device *vfe, int wm)
+ {
+-	struct vfe_line *line = &vfe->line[vfe->wm_output_map[wm]];
++	struct vfe_line *line;
++	enum vfe_line_id id;
+ 	const struct vfe_hw_ops *ops = vfe->res->hw_ops;
+ 	struct camss_buffer *ready_buf;
+ 	struct vfe_output *output;
+@@ -442,12 +443,17 @@
+ 
+ 	spin_lock_irqsave(&vfe->output_lock, flags);
+ 
+-	if (vfe->wm_output_map[wm] == VFE_LINE_NONE) {
++	if (wm < 0 || wm >= ARRAY_SIZE(vfe->wm_output_map))
++		goto out_unlock;
++
++	id = vfe->wm_output_map[wm];
++	if (id < 0 || id >= vfe->res->line_num) {
+ 		dev_err_ratelimited(vfe->camss->dev,
+ 				    "Received wm done for unmapped index\n");
+ 		goto out_unlock;
+ 	}
+-	output = &vfe->line[vfe->wm_output_map[wm]].output;
++	line = &vfe->line[id];
++	output = &line->output;
+ 
+ 	ready_buf = output->buf[0];
+ 	if (!ready_buf) {
+@@ -1828,7 +1834,7 @@
+ 	int i, j;
+ 	int ret;
+ 
+-	if (!res->vfe.line_num)
++	if (!res->vfe.line_num || res->vfe.line_num > ARRAY_SIZE(vfe->line))
+ 		return -EINVAL;
+ 
+ 	vfe->res = &res->vfe;

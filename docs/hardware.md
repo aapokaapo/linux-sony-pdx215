@@ -168,6 +168,15 @@ The driver still needs SM8350 resources, validated Titan 580 operations
 and a device-tree match before it can bind on this phone. Registration
 in an ARM64 VM does not exercise hardware or capture frames.
 
+The full VFE580 uses three raw data interfaces (RDI) with bus clients
+23–25 and completion groups 11–13. Lite uses four with clients and
+groups 0–3. The IRQ handler limits dispatch to the configured lines.
+Run `python3 tests/vfe.py` with the pinned kernel checkout to test
+buffer address registers, IRQ masks and late completions in memory.
+The SM8350 reference uses the Lite 48x table for Lite 580. Its full
+VFE580 has a distinct top configuration. The RDI1 mux shift in that
+table alone does not establish a need to write the mux during raw capture.
+
 The 100 kHz bus setting is a conservative starting point for later
 identification. Sony uses a 37.5 MHz CCI source with board-specific
 fast and fast-plus timing. Linux may select 19.2 MHz in standard mode.
