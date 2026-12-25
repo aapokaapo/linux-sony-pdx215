@@ -184,6 +184,24 @@ for suffix, bank, pin in (
 
 # Sagami has two masters per CCI. The first stage must not probe sensors.
 cam = get(camcc, 'phandle')
+receiver = '/soc@0/camss@ac6a000'
+expect(receiver, 'compatible', 'qcom,sm8350-camss', 's')
+expect(receiver, 'status', 'disabled', 's')
+expect(receiver, 'power-domains', f'{cam} 6')
+names = [f'csiphy{i}' for i in range(6)]
+for prop in ('reg-names', 'interrupt-names'):
+    expect(receiver, prop, ' '.join(names), 's')
+expect(receiver, 'reg', ' '.join(f'0 {0xac6a000 + i * 0x2000:x} 0 2000' for i in range(6)))
+expect(receiver, 'interrupts', ' '.join(f'0 {irq:x} 1' for irq in (477, 478, 479, 448, 122, 89)))
+expect(receiver, 'clock-names', ' '.join(f'{name} {name}_timer' for name in names), 's')
+expect(receiver, 'clocks', ' '.join(f'{cam} {27+i:x} {cam} {15+2*i:x}' for i in range(6)))
+for rail, number, low, high in [('phy', 5, 880000, 888000), ('pll', 6, 1200000, 1208000)]:
+    regulator = f'/soc@0/rsc@18200000/regulators-0/ldo{number}'
+    expect(receiver, f'vdda-{rail}-supply', get(regulator, 'phandle'))
+    expect(regulator, 'regulator-min-microvolt', f'{low:x}')
+    expect(regulator, 'regulator-max-microvolt', f'{high:x}')
+    expect(regulator, 'regulator-allow-set-load', '')
+
 for index, (address, irq) in enumerate((('ac4f000', 460), ('ac50000', 271))):
     cci = '/soc@0/cci@' + address
     expect(cci, 'compatible', 'qcom,sm8350-cci qcom,msm8996-cci', 's')

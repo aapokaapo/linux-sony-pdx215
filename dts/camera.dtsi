@@ -40,6 +40,49 @@
 // Keep both CCI controllers disabled until
 // the sensor supply sequencing and the matching capture path are ready.
 &soc {
+	// Receiver resources only. No driver match or sensor endpoints yet.
+	camss: camss@ac6a000 {
+		compatible = "qcom,sm8350-camss";
+		reg = <0 0x0ac6a000 0 0x2000>,
+		      <0 0x0ac6c000 0 0x2000>,
+		      <0 0x0ac6e000 0 0x2000>,
+		      <0 0x0ac70000 0 0x2000>,
+		      <0 0x0ac72000 0 0x2000>,
+		      <0 0x0ac74000 0 0x2000>;
+		reg-names = "csiphy0", "csiphy1", "csiphy2",
+			    "csiphy3", "csiphy4", "csiphy5";
+		interrupts = <GIC_SPI 477 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 478 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 479 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 448 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 122 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 89 IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "csiphy0", "csiphy1", "csiphy2",
+				  "csiphy3", "csiphy4", "csiphy5";
+		clocks = <&camcc CAM_CC_CSIPHY0_CLK>,
+			 <&camcc CAM_CC_CSI0PHYTIMER_CLK>,
+			 <&camcc CAM_CC_CSIPHY1_CLK>,
+			 <&camcc CAM_CC_CSI1PHYTIMER_CLK>,
+			 <&camcc CAM_CC_CSIPHY2_CLK>,
+			 <&camcc CAM_CC_CSI2PHYTIMER_CLK>,
+			 <&camcc CAM_CC_CSIPHY3_CLK>,
+			 <&camcc CAM_CC_CSI3PHYTIMER_CLK>,
+			 <&camcc CAM_CC_CSIPHY4_CLK>,
+			 <&camcc CAM_CC_CSI4PHYTIMER_CLK>,
+			 <&camcc CAM_CC_CSIPHY5_CLK>,
+			 <&camcc CAM_CC_CSI5PHYTIMER_CLK>;
+		clock-names = "csiphy0", "csiphy0_timer",
+			      "csiphy1", "csiphy1_timer",
+			      "csiphy2", "csiphy2_timer",
+			      "csiphy3", "csiphy3_timer",
+			      "csiphy4", "csiphy4_timer",
+			      "csiphy5", "csiphy5_timer";
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		vdda-phy-supply = <&pm8350_l5>;
+		vdda-pll-supply = <&pm8350_l6>;
+		status = "disabled";
+	};
+
 	cci0: cci@ac4f000 {
 		compatible = "qcom,sm8350-cci", "qcom,msm8996-cci";
 		reg = <0 0x0ac4f000 0 0x1000>;

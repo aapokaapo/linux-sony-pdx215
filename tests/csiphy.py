@@ -133,7 +133,7 @@ struct csiphy_device {
 struct camss {
     struct resources *res;
     struct csiphy_device *csiphy;
-    int dev, phy_streaming, phy_powered;
+    int dev, phy_streaming, phy_powered, phy_supplied;
     pthread_mutex_t phy_lock;
 };
 static int pm, rails, clocks, irq, step, fail, writes, show, bad_link;
@@ -142,7 +142,13 @@ static int resume(void) { if (fault()) return -EIO; pm++; return 0; }
 #define pm_runtime_resume_and_get(d) resume()
 #define pm_runtime_put_sync(d) assert(--pm==0)
 #define regulator_bulk_enable(n,s) (fault() ? -EIO : (++rails,0))
-#define regulator_bulk_disable(n,s) assert(--rails>=0)
+static int release_error;
+static int release(void) {
+    if (release_error) return -EIO;
+    assert(--rails>=0);
+    return 0;
+}
+#define regulator_bulk_disable(n,s) release()
 #define camss_enable_clocks(n,c,d) (fault() ? -EIO : (++clocks,0))
 #define camss_disable_clocks(n,c) do { (void)(c); assert(--clocks>=0); } while(0)
 #define clk_set_rate(c,r) (fault() ? -EIO : (*(c)=(r),0))
@@ -153,7 +159,7 @@ static unsigned char banks[6][4096];
 static void writel(unsigned value, void *addr)
 {
     uintptr_t off = (uintptr_t)addr - (uintptr_t)banks;
-    assert(pm==1 && rails==6 && clocks==6 && off<sizeof(banks) && !(off%4));
+    assert(pm==1 && rails>0 && rails<=6 && clocks==6 && off<sizeof(banks) && !(off%4));
     writes++;
     if (show) printf("%lu %lu %u\n", (unsigned long)(off/4096),
                      (unsigned long)(off%4096), value);
@@ -194,7 +200,7 @@ int main(void)
         }
     }
     assert(sm8350_stream(phy, true)==-EPIPE);
-    for (fail=1; fail<=37; fail++) {
+    for (fail=1; fail<=32; fail++) {
         step = 0;
         assert(sm8350_power(phy, true)<0);
         assert(step==fail && !pm && !clocks && !rails && !cam.phy_powered && !writes);
@@ -205,6 +211,12 @@ int main(void)
     phy[5].clock[1].nfreqs = 1;
     assert(!sm8350_power(phy, true));
     assert(!sm8350_power(phy, true));
+    assert(rails==1 && cam.phy_supplied==1);
+    release_error = 1;
+    assert(sm8350_power(phy, false)==-EIO && !pm && !clocks && rails==1);
+    assert(sm8350_power(phy, true)==-EIO && rails==1 && !pm);
+    release_error = 0;
+    assert(!sm8350_power(phy, true) && rails==1);
     bad_link = 1;
     assert(sm8350_stream(phy, true)==-EINVAL && !cam.phy_streaming && !writes);
     bad_link = 0;
@@ -216,12 +228,15 @@ int main(void)
     assert(!sm8350_stream(phy, true));
     show = 0;
     assert(writes==101 && irq==1);
-    assert(!sm8350_power(phy+4, true));
+    fail = step+1;
+    assert(sm8350_power(phy+4, true)==-EIO && rails==1 && irq==1 && clocks==6);
+    fail = 0;
+    assert(!sm8350_power(phy+4, true) && rails==2 && cam.phy_supplied==17);
     bus.lane_cfg.num_data = 2;
     assert(!sm8350_stream(phy+4, true));
     assert(writes==190 && irq==17);
     assert(!sm8350_power(phy, false));
-    assert(writes==204 && irq==16 && pm && rails==6 && clocks==6);
+    assert(writes==204 && irq==16 && pm && rails==1 && clocks==6);
     assert(!sm8350_stream(phy+4, false));
     assert(!sm8350_stream(phy+4, false));
     assert(writes==230 && !irq && !cam.phy_streaming);
@@ -282,5 +297,5 @@ static int csiphy_stream_on_legacy(struct csiphy_device *phy)
                     reference['receiver_writes'](False, range(4), 34, 875000000))
     expected.extend(reference['shared_writes'](set(), 0, True))
     assert [tuple(map(int, row.split())) for row in trace.splitlines()] == expected
-print('SM8350 D-PHY: register order, 37 power faults and overlapping streams OK')
+print('SM8350 D-PHY: register order, 32 startup faults, supply retries and overlapping streams OK')
 print('CAMSS CSIPHY: 250000 timing cases and stream-on error handling OK')

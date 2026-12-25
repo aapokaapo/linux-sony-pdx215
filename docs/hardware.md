@@ -164,7 +164,7 @@ a third full VFE on SM8350 without treating index 2 as Lite.
 
 Run `python3 tests/camss.py` to exercise the driver helper with simulated
 memory windows for both layouts. The SM8350 layout is a test fixture.
-The driver still needs SM8350 resources, validated Titan 580 operations
+The driver still needs CSID and VFE resources, validated Titan 580 operations
 and a device-tree match before it can bind on this phone. Registration
 in an ARM64 VM does not exercise hardware or capture frames.
 
@@ -227,14 +227,27 @@ For a simulated 400 MHz link and 300 MHz timer, the three-phase IP's
 D-PHY calculation returns 21. Using the receiver clock would give 31.
 
 The experimental `csiphy_ops_sm8350` implements non-combo D-PHY
-programming for two or four straight, unflipped data lanes. The first
-power request acquires runtime PM, two supplies per receiver and all
-six pairs of receiver and timer clocks. The driver checks their actual
-rates before accessing registers. A per-CAMSS mutex serializes power
-and streaming. The last stream clears shared controls and the last
-power release drops clocks, supplies and runtime PM in reverse order.
+programming for two or four straight, unflipped data lanes.
+The six entries in `csiphy_res_8350` pair each receiver with its timer
+and use the Linux CAMSS supply convention. The disabled node in
+`dts/camera.dtsi` maps six 8 KiB windows, six rising-edge interrupts,
+twelve clock gates and the Titan Top power domain.
 
-The current board has no SM8350 resource table selecting these operations.
+| Linux supply | Sony supply | Regulator | Voltage | Load per powered receiver |
+| --- | --- | --- | --- | --- |
+| vdda-phy | csi-vdd-0p9 | PM8350 L5 | 880–888 mV | 96,400 µA |
+| vdda-pll | csi-vdd-1p2 | PM8350 L6 | 1,200–1,208 mV | 54,000 µA |
+
+Only receivers with a power request vote for load on the shared rails.
+The first request also acquires runtime PM and all six clock pairs.
+The driver checks their rates before accessing registers. A per-CAMSS
+mutex serializes power and streaming. The last stream clears shared
+controls. The final power release drops the clocks and runtime PM
+before releasing the last supply vote. A failed supply release is
+retried before the next vote.
+
+The receiver table is staged without an SM8350 driver match. The
+capture pipeline still lacks the Titan 580 resources and sensor links.
 Camera capture stays disabled. Before enabling it, validate regulator
 and clock dependencies, reset behavior, interrupt masks and the computed
 settle count against measured link timing. The C-PHY modes remain

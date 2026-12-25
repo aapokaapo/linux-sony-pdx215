@@ -94,7 +94,42 @@ diff --git a/drivers/media/platform/qcom/camss/camss-csid.h b/drivers/media/plat
 diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
 --- a/drivers/media/platform/qcom/camss/camss.c
 +++ b/drivers/media/platform/qcom/camss/camss.c
-@@ -2322,6 +2322,7 @@
+@@ -2203,6 +2203,34 @@
+ 	},
+ };
+ 
++/* SM8350 CCI and sensor links stay disabled until Titan 580 is ready. */
++#define SM8350_CSIPHY(n) { \
++	.regulators = { \
++		{ .supply = "vdda-phy", .init_load_uA = 96400 }, \
++		{ .supply = "vdda-pll", .init_load_uA = 54000 }, \
++	}, \
++	.clock = { "csiphy" #n, "csiphy" #n "_timer" }, \
++	.clock_rate = { { 400000000 }, { 300000000 } }, \
++	.reg = { "csiphy" #n }, \
++	.interrupt = { "csiphy" #n }, \
++	.csiphy = { \
++		.id = (n), \
++		.hw_ops = &csiphy_ops_sm8350, \
++		.formats = &csiphy_formats_sdm845, \
++	}, \
++}
++
++static const struct camss_subdev_resources csiphy_res_8350[] __maybe_unused = {
++	SM8350_CSIPHY(0),
++	SM8350_CSIPHY(1),
++	SM8350_CSIPHY(2),
++	SM8350_CSIPHY(3),
++	SM8350_CSIPHY(4),
++	SM8350_CSIPHY(5),
++};
++
++#undef SM8350_CSIPHY
++
+ static const struct camss_subdev_resources csiphy_res_8250[] = {
+ 	/* CSIPHY0 */
+ 	{
+@@ -2322,6 +2350,7 @@
  		.interrupt = { "csid0" },
  		.csid = {
  			.id = 0,
@@ -102,7 +137,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
  			.parent_dev_ops = &vfe_parent_dev_ops,
-@@ -2341,6 +2342,7 @@
+@@ -2341,6 +2370,7 @@
  		.interrupt = { "csid1" },
  		.csid = {
  			.id = 1,
@@ -110,7 +145,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
  			.parent_dev_ops = &vfe_parent_dev_ops,
-@@ -2359,6 +2361,7 @@
+@@ -2359,6 +2389,7 @@
  		.interrupt = { "csid2" },
  		.csid = {
  			.id = 2,
@@ -118,7 +153,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.is_lite = true,
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
-@@ -2378,6 +2381,7 @@
+@@ -2378,6 +2409,7 @@
  		.interrupt = { "csid3" },
  		.csid = {
  			.id = 3,

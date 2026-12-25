@@ -45,8 +45,9 @@ def check_power(read, cells):
 
     # Sony lists source clocks as well as gates. Rates apply to the sources.
     cc = handle('clock_camcc')
-    vdda = handle('pm8350_l6')
-    pll = handle('pm8350_l5')
+    titan = handle('cam_cc_titan_top_gdsc')
+    pll = handle('pm8350_l6')
+    phy = handle('pm8350_l5')
     for index in range(6):
         node = f'/soc/qcom,csiphy{index}'
         timer = 15 + 2 * index
@@ -56,8 +57,13 @@ def check_power(read, cells):
                 or cells(node, 'clocks') != (cc, 14, cc, 27 + index, cc, timer + 1, cc, timer)
                 or cells(node, 'clock-rates') != (400000000, 0, 300000000, 0)):
             raise ValueError(f'Unexpected CSIPHY clocks at {node}')
-        if (cells(node, 'csi-vdd-1p2-supply') != (vdda,)
-                or cells(node, 'csi-vdd-0p9-supply') != (pll,)):
+        if (cells(node, 'gdscr-supply') != (titan,)
+                or cells(node, 'csi-vdd-1p2-supply') != (pll,)
+                or cells(node, 'csi-vdd-0p9-supply') != (phy,)
+                or read('-ts', node, 'regulator-names') != ['gdscr', 'csi-vdd-1p2', 'csi-vdd-0p9']
+                or cells(node, 'rgltr-min-voltage') != (0, 1200000, 880000)
+                or cells(node, 'rgltr-max-voltage') != (0, 1208000, 888000)
+                or cells(node, 'rgltr-load-current') != (0, 54000, 96400)):
             raise ValueError(f'Unexpected CSIPHY supplies at {node}')
 
     for index, bank, pin in (

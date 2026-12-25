@@ -150,7 +150,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss-csiphy.c b/drivers/media/pl
  
  	return 0;
  }
-@@ -309,6 +341,170 @@
+@@ -309,6 +341,196 @@
  static void csiphy_stream_off_legacy(struct csiphy_device *csiphy)
  {
  	csiphy->res->hw_ops->lanes_disable(csiphy, &csiphy->cfg);
@@ -169,7 +169,6 @@ diff --git a/drivers/media/platform/qcom/camss/camss-csiphy.c b/drivers/media/pl
 +		struct csiphy_device *phy = &camss->csiphy[count];
 +
 +		camss_disable_clocks(phy->nclocks, phy->clock);
-+		regulator_bulk_disable(phy->num_supplies, phy->supplies);
 +	}
 +	pm_runtime_put_sync(camss->dev);
 +}
@@ -194,26 +193,22 @@ diff --git a/drivers/media/platform/qcom/camss/camss-csiphy.c b/drivers/media/pl
 +			goto unwind;
 +		}
 +
-+		ret = regulator_bulk_enable(phy->num_supplies, phy->supplies);
-+		if (ret)
-+			goto unwind;
-+
 +		for (j = 0; j < phy->nclocks; j++) {
 +			struct camss_clock *clock = &phy->clock[j];
 +			u32 rate = clock->clk == phy->timer_clk ? 300000000 : 400000000;
 +
 +			if (!phy->rate_set[j] || clock->nfreqs != 1 || clock->freq[0] != rate) {
 +				ret = -EINVAL;
-+				goto disable;
++				goto unwind;
 +			}
 +			ret = clk_set_rate(clock->clk, clock->freq[0]);
 +			if (ret)
-+				goto disable;
++				goto unwind;
 +		}
 +
 +		ret = camss_enable_clocks(phy->nclocks, phy->clock, camss->dev);
 +		if (ret)
-+			goto disable;
++			goto unwind;
 +
 +		for (j = 0; j < phy->nclocks; j++) {
 +			struct camss_clock *clock = &phy->clock[j];
@@ -227,8 +222,6 @@ diff --git a/drivers/media/platform/qcom/camss/camss-csiphy.c b/drivers/media/pl
 +	}
 +	return 0;
 +
-+disable:
-+	regulator_bulk_disable(camss->csiphy[i].num_supplies, camss->csiphy[i].supplies);
 +unwind:
 +	sm8350_put_banks(camss, i);
 +	return ret;
@@ -260,28 +253,61 @@ diff --git a/drivers/media/platform/qcom/camss/camss-csiphy.c b/drivers/media/pl
 +		sm8350_common(camss, false);
 +}
 +
++static int sm8350_release_supplies(struct csiphy_device *phy)
++{
++	int ret;
++
++	ret = regulator_bulk_disable(phy->num_supplies, phy->supplies);
++	if (!ret)
++		phy->camss->phy_supplied &= ~BIT(phy->id);
++
++	return ret;
++}
++
 +static int sm8350_power(struct csiphy_device *phy, bool on)
 +{
 +	struct camss *camss = phy->camss;
++	unsigned long bit = BIT(phy->id);
 +	int ret;
 +
 +	guard(mutex)(&camss->phy_lock);
-+	if (!!(camss->phy_powered & BIT(phy->id)) == on)
-+		return 0;
-+
-+	if (on) {
-+		if (!camss->phy_powered) {
-+			ret = sm8350_get_banks(camss);
-+			if (ret)
-+				return ret;
++	if (!on) {
++		if (camss->phy_powered & bit) {
++			sm8350_stop(phy);
++			camss->phy_powered &= ~bit;
++			if (!camss->phy_powered)
++				sm8350_put_banks(camss, SM8350_PHYS);
 +		}
-+		camss->phy_powered |= BIT(phy->id);
-+	} else {
-+		sm8350_stop(phy);
-+		camss->phy_powered &= ~BIT(phy->id);
-+		if (!camss->phy_powered)
-+			sm8350_put_banks(camss, SM8350_PHYS);
++		if (camss->phy_supplied & bit)
++			return sm8350_release_supplies(phy);
++		return 0;
 +	}
++
++	if (camss->phy_powered & bit)
++		return 0;
++	if (phy->num_supplies != 2)
++		return -EINVAL;
++
++	/* Retry a failed release before taking another load vote. */
++	if (camss->phy_supplied & bit) {
++		ret = sm8350_release_supplies(phy);
++		if (ret)
++			return ret;
++	}
++
++	ret = regulator_bulk_enable(phy->num_supplies, phy->supplies);
++	if (ret)
++		return ret;
++	camss->phy_supplied |= bit;
++
++	if (!camss->phy_powered) {
++		ret = sm8350_get_banks(camss);
++		if (ret) {
++			sm8350_release_supplies(phy);
++			return ret;
++		}
++	}
++	camss->phy_powered |= bit;
 +	return 0;
 +}
 +
@@ -321,17 +347,17 @@ diff --git a/drivers/media/platform/qcom/camss/camss-csiphy.c b/drivers/media/pl
  }
  
  /*
-@@ -390,6 +586,9 @@
- {
+@@ -391,6 +613,9 @@
  	struct csiphy_device *csiphy = v4l2_get_subdevdata(sd);
  	int ret = 0;
-+
+ 
 +	if (csiphy->res->hw_ops == &csiphy_ops_sm8350)
 +		return sm8350_stream(csiphy, enable);
- 
++
  	if (enable)
  		ret = csiphy_stream_on_legacy(csiphy);
-@@ -680,6 +879,8 @@
+ 	else
+@@ -680,6 +905,8 @@
  	csiphy->id = id;
  	csiphy->cfg.combo_mode = 0;
  	csiphy->res = &res->csiphy;
@@ -340,7 +366,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss-csiphy.c b/drivers/media/pl
  
  	ret = csiphy->res->hw_ops->init(csiphy);
  	if (ret)
-@@ -744,6 +945,8 @@
+@@ -744,6 +971,8 @@
  			return PTR_ERR(clock->clk);
  
  		clock->name = res->clock[i];
@@ -349,7 +375,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss-csiphy.c b/drivers/media/pl
  
  		clock->nfreqs = 0;
  		while (res->clock_rate[i][clock->nfreqs])
-@@ -762,9 +965,7 @@
+@@ -762,9 +991,7 @@
  		for (j = 0; j < clock->nfreqs; j++)
  			clock->freq[j] = res->clock_rate[i][j];
  
@@ -360,16 +386,16 @@ diff --git a/drivers/media/platform/qcom/camss/camss-csiphy.c b/drivers/media/pl
  		if (csiphy->rate_set[i])
  			continue;
  
-@@ -779,6 +980,9 @@
+@@ -778,6 +1005,9 @@
+ 
  		csiphy->rate_set[i] = csiphy_match_clock_name(clock->name, "csiphy%d", csiphy->id);
  	}
- 
++
 +	if (!csiphy->timer_clk)
 +		return dev_err_probe(dev, -EINVAL, "Missing CSIPHY timer clock\n");
-+
+ 
  	/* CSIPHY supplies */
  	for (i = 0; i < ARRAY_SIZE(res->regulators); i++) {
- 		if (res->regulators[i].supply)
 diff --git a/drivers/media/platform/qcom/camss/camss-csiphy-2ph-1-0.c b/drivers/media/platform/qcom/camss/camss-csiphy-2ph-1-0.c
 --- a/drivers/media/platform/qcom/camss/camss-csiphy-2ph-1-0.c
 +++ b/drivers/media/platform/qcom/camss/camss-csiphy-2ph-1-0.c
@@ -588,11 +614,12 @@ diff --git a/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c b/drivers/
 diff --git a/drivers/media/platform/qcom/camss/camss.h b/drivers/media/platform/qcom/camss/camss.h
 --- a/drivers/media/platform/qcom/camss/camss.h
 +++ b/drivers/media/platform/qcom/camss/camss.h
-@@ -131,6 +131,9 @@
+@@ -131,6 +131,10 @@
  	struct media_device media_dev;
  	struct device *dev;
  	struct csiphy_device *csiphy;
 +	struct mutex phy_lock; /* Protect shared CSIPHY power and stream masks. */
++	unsigned long phy_supplied;
 +	unsigned long phy_powered;
 +	unsigned long phy_streaming;
  	struct tpg_device *tpg;
