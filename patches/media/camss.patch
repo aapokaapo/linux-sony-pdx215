@@ -1,0 +1,128 @@
+diff --git a/drivers/media/platform/qcom/camss/camss-csid.c b/drivers/media/platform/qcom/camss/camss-csid.c
+--- a/drivers/media/platform/qcom/camss/camss-csid.c
++++ b/drivers/media/platform/qcom/camss/camss-csid.c
+@@ -26,10 +26,6 @@
+ #include "camss-csid-gen1.h"
+ #include "camss.h"
+ 
+-/* offset of CSID registers in VFE region for VFE 480 */
+-#define VFE_480_CSID_OFFSET 0x1200
+-#define VFE_480_LITE_CSID_OFFSET 0x200
+-
+ #define CSID_HW_VERSION		0x0
+ #define		HW_VERSION_STEPPING	0
+ #define		HW_VERSION_REVISION	16
+@@ -1086,6 +1082,27 @@
+ 	.s_ctrl = csid_s_ctrl,
+ };
+ 
++static void __iomem *csid_map_registers(struct csid_device *csid,
++					 struct platform_device *pdev,
++					 const struct camss_subdev_resources *res)
++{
++	const struct parent_dev_ops *ops = csid->res->parent_dev_ops;
++	void __iomem *base;
++
++	if (!csid->res->vfe_offset)
++		return devm_platform_ioremap_resource_byname(pdev, res->reg[0]);
++
++	/* Embedded CSIDs share the mapping established during VFE init. */
++	if (!ops->get_base_address)
++		return ERR_PTR(-EINVAL);
++
++	base = ops->get_base_address(csid->camss, csid_index(csid));
++	if (IS_ERR_OR_NULL(base))
++		return base ?: ERR_PTR(-ENODEV);
++
++	return base + csid->res->vfe_offset;
++}
++
+ /*
+  * msm_csid_subdev_init - Initialize CSID device structure and resources
+  * @csid: CSID device
+@@ -1101,11 +1118,9 @@
+ 	struct platform_device *pdev = to_platform_device(dev);
+ 	int i, j;
+ 	int ret;
+-	u8 idx;
+ 
+ 	csid->camss = camss;
+ 	csid->id = id;
+-	idx = csid_index(csid);
+ 	csid->res = &res->csid;
+ 
+ 	if (dev_WARN_ONCE(dev, !csid->res->parent_dev_ops,
+@@ -1115,24 +1130,9 @@
+ 
+ 	csid->res->hw_ops->subdev_init(csid);
+ 
+-	/* Memory */
+-
+-	if (camss->res->version == CAMSS_8250) {
+-		/* for titan 480, CSID registers are inside the VFE region,
+-		 * between the VFE "top" and "bus" registers. this requires
+-		 * VFE to be initialized before CSID
+-		 */
+-		if (idx >= 2) /* VFE/CSID lite */
+-			csid->base = csid->res->parent_dev_ops->get_base_address(camss, idx)
+-				+ VFE_480_LITE_CSID_OFFSET;
+-		else
+-			csid->base = csid->res->parent_dev_ops->get_base_address(camss, idx)
+-				 + VFE_480_CSID_OFFSET;
+-	} else {
+-		csid->base = devm_platform_ioremap_resource_byname(pdev, res->reg[0]);
+-		if (IS_ERR(csid->base))
+-			return PTR_ERR(csid->base);
+-	}
++	csid->base = csid_map_registers(csid, pdev, res);
++	if (IS_ERR(csid->base))
++		return PTR_ERR(csid->base);
+ 
+ 	/* Interrupt */
+ 
+diff --git a/drivers/media/platform/qcom/camss/camss-csid.h b/drivers/media/platform/qcom/camss/camss-csid.h
+--- a/drivers/media/platform/qcom/camss/camss-csid.h
++++ b/drivers/media/platform/qcom/camss/camss-csid.h
+@@ -148,6 +148,7 @@
+ };
+ 
+ struct csid_subdev_resources {
++	u32 vfe_offset; /* Zero selects a separate named CSID resource. */
+ 	bool is_lite;
+ 	bool frame_sync_en;
+ 	const struct csid_hw_ops *hw_ops;
+diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -2322,6 +2322,7 @@
+ 		.interrupt = { "csid0" },
+ 		.csid = {
+ 			.id = 0,
++			.vfe_offset = 0x1200,
+ 			.frame_sync_en = true,
+ 			.hw_ops = &csid_ops_gen2,
+ 			.parent_dev_ops = &vfe_parent_dev_ops,
+@@ -2341,6 +2342,7 @@
+ 		.interrupt = { "csid1" },
+ 		.csid = {
+ 			.id = 1,
++			.vfe_offset = 0x1200,
+ 			.frame_sync_en = true,
+ 			.hw_ops = &csid_ops_gen2,
+ 			.parent_dev_ops = &vfe_parent_dev_ops,
+@@ -2359,6 +2361,7 @@
+ 		.interrupt = { "csid2" },
+ 		.csid = {
+ 			.id = 2,
++			.vfe_offset = 0x200,
+ 			.is_lite = true,
+ 			.frame_sync_en = true,
+ 			.hw_ops = &csid_ops_gen2,
+@@ -2378,6 +2381,7 @@
+ 		.interrupt = { "csid3" },
+ 		.csid = {
+ 			.id = 3,
++			.vfe_offset = 0x200,
+ 			.is_lite = true,
+ 			.frame_sync_en = true,
+ 			.hw_ops = &csid_ops_gen2,

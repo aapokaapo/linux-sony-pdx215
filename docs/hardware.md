@@ -153,10 +153,20 @@ The binding support takes effect only when a board supplies the property.
 The Sony SM8350 capture layout has six CSIPHY v1.2.3 blocks. Each of
 the three full VFE580 blocks contains CSID at offset 0x1200 and lists
 the same additional range at 0xac42000 (size 0x8000). Each of the two
-Lite blocks contains CSID at offset 0x200. Map nested registers through
-the parent and avoid reserving the shared range three times. The third
-full block cannot use the SM8250 index-based Lite classification.
-These are offline checks only. The kernel does not enable SM8350 CAMSS.
+Lite blocks contains CSID at offset 0x200. The shared range must be
+reserved only once.
+
+The kernel builds the CAMSS platform driver and V4L2 subdevice API.
+The local patch moves the CSID offset into each resource descriptor.
+A nonzero offset reuses the parent VFE mapping. A zero offset requests
+a separate named resource. This preserves the SM8250 layout and allows
+a third full VFE on SM8350 without treating index 2 as Lite.
+
+Run `python3 tests/camss.py` to exercise the driver helper with simulated
+memory windows for both layouts. The SM8350 layout is a test fixture.
+The driver still needs SM8350 resources, validated Titan 580 operations
+and a device-tree match before it can bind on this phone. Registration
+in an ARM64 VM does not exercise hardware or capture frames.
 
 The 100 kHz bus setting is a conservative starting point for later
 identification. Sony uses a 37.5 MHz CCI source with board-specific
