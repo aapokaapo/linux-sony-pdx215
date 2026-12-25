@@ -177,6 +177,28 @@ The SM8350 reference uses the Lite 48x table for Lite 580. Its full
 VFE580 has a distinct top configuration. The RDI1 mux shift in that
 table alone does not establish a need to write the mux during raw capture.
 
+### CSIPHY timing and supplies
+
+Sony describes six CSIPHY v1.2.3 receivers. The merged-tree check
+verifies their individual CAMCC gates and timer sources. Each uses
+a 400 MHz receiver source and a 300 MHz timer source. The 1.2 V and
+0.9 V supply names resolve to PM8350 L6 and L5 respectively. Keep the
+board regulator constraints, including 880–888 mV on L5.
+
+The legacy CAMSS path reads the actual timer rate at stream start.
+It rejects missing clocks and unrepresentable settle counts before
+writing the clock mux or enabling lanes. Run `python3 tests/csiphy.py`
+against the pinned checkout to check both legacy timing formulas.
+For a simulated 400 MHz link and 300 MHz timer, the three-phase IP's
+D-PHY calculation returns 21. Using the receiver clock would give 31.
+
+The SM8350 reference uses different common and lane settings from
+SM8250, including coordinated common-register programming across
+receivers. The timing change does not add that initialization sequence
+or select a sensor lane layout. Neither has been tested on hardware.
+
+### CCI probing
+
 The 100 kHz bus setting is a conservative starting point for later
 identification. Sony uses a 37.5 MHz CCI source with board-specific
 fast and fast-plus timing. Linux may select 19.2 MHz in standard mode.

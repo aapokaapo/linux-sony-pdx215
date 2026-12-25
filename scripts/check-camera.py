@@ -41,6 +41,23 @@ def check_power(read, cells):
         value, = cells(symbol(label), 'phandle')
         return value
 
+    # Sony lists source clocks as well as gates. Rates apply to the sources.
+    cc = handle('clock_camcc')
+    vdda = handle('pm8350_l6')
+    pll = handle('pm8350_l5')
+    for index in range(6):
+        node = f'/soc/qcom,csiphy{index}'
+        timer = 15 + 2 * index
+        names = ['cphy_rx_clk_src', f'csiphy{index}_clk',
+                 f'csi{index}phytimer_clk_src', f'csi{index}phytimer_clk']
+        if (read('-ts', node, 'clock-names') != names
+                or cells(node, 'clocks') != (cc, 14, cc, 27 + index, cc, timer + 1, cc, timer)
+                or cells(node, 'clock-rates') != (400000000, 0, 300000000, 0)):
+            raise ValueError(f'Unexpected CSIPHY clocks at {node}')
+        if (cells(node, 'csi-vdd-1p2-supply') != (vdda,)
+                or cells(node, 'csi-vdd-0p9-supply') != (pll,)):
+            raise ValueError(f'Unexpected CSIPHY supplies at {node}')
+
     for index, bank, pin in (
         (0, 'pm8350c_gpios', 9),
         (1, 'tlmm', 166),
@@ -231,7 +248,7 @@ def main():
             print(' ', label, ' '.join(cmd for cmd, _ in steps))
     if args.base:
         print('PDX215: 4 camera switches and both PM8008 reset routes and 14 LDO margins verified')
-        print('SM8350: 6 CSIPHY, 3 full and 2 Lite VFE/CSID pairs verified')
+        print('SM8350: 6 CSIPHY clock and supply routes, 3 full and 2 Lite VFE/CSID pairs verified')
     print(f'Validated {len(files)} overlay(s) offline')
 
 

@@ -1,0 +1,289 @@
+diff --git a/drivers/media/platform/qcom/camss/camss-csiphy.h b/drivers/media/platform/qcom/camss/camss-csiphy.h
+--- a/drivers/media/platform/qcom/camss/camss-csiphy.h
++++ b/drivers/media/platform/qcom/camss/camss-csiphy.h
+@@ -65,6 +65,11 @@
+ struct csiphy_device;
+ 
+ struct csiphy_hw_ops {
++	/* HS settle time in ns plus unit intervals, minus hardware cycles. */
++	u8 settle_ns;
++	u8 settle_ui;
++	u8 settle_offset;
++
+ 	/*
+ 	 * csiphy_get_lane_mask - Calculate CSI2 lane mask configuration parameter
+ 	 * @lane_cfg - CSI2 lane configuration
+@@ -77,7 +82,7 @@
+ 	void (*reset)(struct csiphy_device *csiphy);
+ 	void (*lanes_enable)(struct csiphy_device *csiphy,
+ 			     struct csiphy_config *cfg,
+-			     s64 link_freq, u8 lane_mask);
++			     u8 settle_cnt, u8 lane_mask);
+ 	void (*lanes_disable)(struct csiphy_device *csiphy,
+ 			      struct csiphy_config *cfg);
+ 	irqreturn_t (*isr)(int irq, void *dev);
+@@ -111,7 +116,7 @@
+ 	struct camss_clock *clock;
+ 	bool *rate_set;
+ 	int nclocks;
+-	u32 timer_clk_rate;
++	struct clk *timer_clk;
+ 	struct regulator_bulk_data *supplies;
+ 	int num_supplies;
+ 	struct csiphy_config cfg;
+diff --git a/drivers/media/platform/qcom/camss/camss-csiphy.c b/drivers/media/platform/qcom/camss/camss-csiphy.c
+--- a/drivers/media/platform/qcom/camss/camss-csiphy.c
++++ b/drivers/media/platform/qcom/camss/camss-csiphy.c
+@@ -12,11 +12,13 @@
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/kernel.h>
++#include <linux/math64.h>
+ #include <linux/of.h>
+ #include <linux/of_graph.h>
+ #include <linux/phy/phy.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <linux/time64.h>
+ #include <media/media-entity.h>
+ #include <media/v4l2-device.h>
+ #include <media/v4l2-subdev.h>
+@@ -174,15 +176,13 @@
+ 				j = clock->nfreqs - 1;
+ 
+ 			round_rate = clk_round_rate(clock->clk, clock->freq[j]);
+-			if (round_rate < 0) {
++			if (round_rate <= 0) {
+ 				dev_err(dev, "clk round rate failed: %ld\n",
+ 					round_rate);
+ 				return -EINVAL;
+ 			}
+ 
+-			csiphy->timer_clk_rate = round_rate;
+-
+-			ret = clk_set_rate(clock->clk, csiphy->timer_clk_rate);
++			ret = clk_set_rate(clock->clk, round_rate);
+ 			if (ret < 0) {
+ 				dev_err(dev, "clk set rate failed: %d\n", ret);
+ 				return ret;
+@@ -253,6 +253,27 @@
+ 	return 0;
+ }
+ 
++static int csiphy_settle_count(const struct csiphy_hw_ops *ops, s64 link_freq,
++			       unsigned long timer_rate)
++{
++	u64 ui_ps, period_ps, cycles;
++
++	if (link_freq <= 0 || !timer_rate)
++		return -EINVAL;
++
++	/* Preserve the legacy whole-picosecond rounding for valid rates. */
++	ui_ps = div64_u64(PSEC_PER_SEC, link_freq) / 2;
++	period_ps = div64_u64(PSEC_PER_SEC, timer_rate);
++	if (!ui_ps || !period_ps)
++		return -ERANGE;
++
++	cycles = div64_u64(ops->settle_ns * 1000ULL + ops->settle_ui * ui_ps, period_ps);
++	if (cycles < ops->settle_offset || cycles - ops->settle_offset > U8_MAX)
++		return -ERANGE;
++
++	return cycles - ops->settle_offset;
++}
++
+ /*
+  * csiphy_stream_on_legacy - Enable streaming on CSIPHY module
+  * @csiphy: CSIPHY device
+@@ -270,6 +291,7 @@
+ 	u8 bpp = csiphy_get_bpp(csiphy->res->formats->formats, csiphy->res->formats->nformats,
+ 				csiphy->fmt[MSM_CSIPHY_PAD_SINK].code);
+ 	u8 num_lanes = csiphy->cfg.csi2->lane_cfg.num_data;
++	int settle_cnt;
+ 	u8 val;
+ 
+ 	link_freq = camss_get_link_freq(&csiphy->subdev.entity, bpp, num_lanes);
+@@ -279,6 +301,11 @@
+ 			"Cannot get CSI2 transmitter's link frequency\n");
+ 		return -EINVAL;
+ 	}
++
++	settle_cnt = csiphy_settle_count(csiphy->res->hw_ops, link_freq,
++					 clk_get_rate(csiphy->timer_clk));
++	if (settle_cnt < 0)
++		return settle_cnt;
+ 
+ 	if (csiphy->base_clk_mux) {
+ 		val = readl_relaxed(csiphy->base_clk_mux);
+@@ -295,7 +322,7 @@
+ 		wmb();
+ 	}
+ 
+-	csiphy->res->hw_ops->lanes_enable(csiphy, cfg, link_freq, lane_mask);
++	csiphy->res->hw_ops->lanes_enable(csiphy, cfg, settle_cnt, lane_mask);
+ 
+ 	return 0;
+ }
+@@ -744,6 +771,8 @@
+ 			return PTR_ERR(clock->clk);
+ 
+ 		clock->name = res->clock[i];
++		if (csiphy_match_clock_name(clock->name, "csiphy%d_timer", csiphy->id))
++			csiphy->timer_clk = clock->clk;
+ 
+ 		clock->nfreqs = 0;
+ 		while (res->clock_rate[i][clock->nfreqs])
+@@ -762,9 +791,7 @@
+ 		for (j = 0; j < clock->nfreqs; j++)
+ 			clock->freq[j] = res->clock_rate[i][j];
+ 
+-		csiphy->rate_set[i] = csiphy_match_clock_name(clock->name,
+-							      "csiphy%d_timer",
+-							      csiphy->id);
++		csiphy->rate_set[i] = clock->clk == csiphy->timer_clk;
+ 		if (csiphy->rate_set[i])
+ 			continue;
+ 
+@@ -779,6 +806,9 @@
+ 		csiphy->rate_set[i] = csiphy_match_clock_name(clock->name, "csiphy%d", csiphy->id);
+ 	}
+ 
++	if (!csiphy->timer_clk)
++		return dev_err_probe(dev, -EINVAL, "Missing CSIPHY timer clock\n");
++
+ 	/* CSIPHY supplies */
+ 	for (i = 0; i < ARRAY_SIZE(res->regulators); i++) {
+ 		if (res->regulators[i].supply)
+diff --git a/drivers/media/platform/qcom/camss/camss-csiphy-2ph-1-0.c b/drivers/media/platform/qcom/camss/camss-csiphy-2ph-1-0.c
+--- a/drivers/media/platform/qcom/camss/camss-csiphy-2ph-1-0.c
++++ b/drivers/media/platform/qcom/camss/camss-csiphy-2ph-1-0.c
+@@ -60,50 +60,13 @@
+ 	writel_relaxed(0x0, csiphy->base + CAMSS_CSI_PHY_GLBL_RESET);
+ }
+ 
+-/*
+- * csiphy_settle_cnt_calc - Calculate settle count value
+- *
+- * Helper function to calculate settle count value. This is
+- * based on the CSI2 T_hs_settle parameter which in turn
+- * is calculated based on the CSI2 transmitter link frequency.
+- *
+- * Return settle count value or 0 if the CSI2 link frequency
+- * is not available
+- */
+-static u8 csiphy_settle_cnt_calc(s64 link_freq, u32 timer_clk_rate)
+-{
+-	u32 ui; /* ps */
+-	u32 timer_period; /* ps */
+-	u32 t_hs_prepare_max; /* ps */
+-	u32 t_hs_prepare_zero_min; /* ps */
+-	u32 t_hs_settle; /* ps */
+-	u8 settle_cnt;
+-
+-	if (link_freq <= 0)
+-		return 0;
+-
+-	ui = div_u64(1000000000000LL, link_freq);
+-	ui /= 2;
+-	t_hs_prepare_max = 85000 + 6 * ui;
+-	t_hs_prepare_zero_min = 145000 + 10 * ui;
+-	t_hs_settle = (t_hs_prepare_max + t_hs_prepare_zero_min) / 2;
+-
+-	timer_period = div_u64(1000000000000LL, timer_clk_rate);
+-	settle_cnt = t_hs_settle / timer_period - 1;
+-
+-	return settle_cnt;
+-}
+-
+ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
+ 				struct csiphy_config *cfg,
+-				s64 link_freq, u8 lane_mask)
++				u8 settle_cnt, u8 lane_mask)
+ {
+ 	struct csiphy_lanes_cfg *c = &cfg->csi2->lane_cfg;
+-	u8 settle_cnt;
+ 	u8 val, l = 0;
+ 	int i = 0;
+-
+-	settle_cnt = csiphy_settle_cnt_calc(link_freq, csiphy->timer_clk_rate);
+ 
+ 	writel_relaxed(0x1, csiphy->base +
+ 		       CAMSS_CSI_PHY_GLBL_T_INIT_CFG0);
+@@ -186,6 +149,9 @@
+ }
+ 
+ const struct csiphy_hw_ops csiphy_ops_2ph_1_0 = {
++	.settle_ns = 115,
++	.settle_ui = 8,
++	.settle_offset = 1,
+ 	.get_lane_mask = csiphy_get_lane_mask,
+ 	.hw_version_read = csiphy_hw_version_read,
+ 	.reset = csiphy_reset,
+diff --git a/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c b/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c
+--- a/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c
++++ b/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c
+@@ -990,38 +990,6 @@
+ 	return IRQ_HANDLED;
+ }
+ 
+-/*
+- * csiphy_settle_cnt_calc - Calculate settle count value
+- *
+- * Helper function to calculate settle count value. This is
+- * based on the CSI2 T_hs_settle parameter which in turn
+- * is calculated based on the CSI2 transmitter link frequency.
+- *
+- * Return settle count value or 0 if the CSI2 link frequency
+- * is not available
+- */
+-static u8 csiphy_settle_cnt_calc(s64 link_freq, u32 timer_clk_rate)
+-{
+-	u32 ui; /* ps */
+-	u32 timer_period; /* ps */
+-	u32 t_hs_prepare_max; /* ps */
+-	u32 t_hs_settle; /* ps */
+-	u8 settle_cnt;
+-
+-	if (link_freq <= 0)
+-		return 0;
+-
+-	ui = div_u64(1000000000000LL, link_freq);
+-	ui /= 2;
+-	t_hs_prepare_max = 85000 + 6 * ui;
+-	t_hs_settle = t_hs_prepare_max;
+-
+-	timer_period = div_u64(1000000000000LL, timer_clk_rate);
+-	settle_cnt = t_hs_settle / timer_period - 6;
+-
+-	return settle_cnt;
+-}
+-
+ static void csiphy_gen1_config_lanes(struct csiphy_device *csiphy,
+ 				     struct csiphy_config *cfg,
+ 				     u8 settle_cnt)
+@@ -1150,15 +1118,12 @@
+ 
+ static void csiphy_lanes_enable(struct csiphy_device *csiphy,
+ 				struct csiphy_config *cfg,
+-				s64 link_freq, u8 lane_mask)
++				u8 settle_cnt, u8 lane_mask)
+ {
+ 	struct csiphy_lanes_cfg *c = &cfg->csi2->lane_cfg;
+ 	struct csiphy_device_regs *regs = csiphy->regs;
+-	u8 settle_cnt;
+ 	u8 val;
+ 	int i;
+-
+-	settle_cnt = csiphy_settle_cnt_calc(link_freq, csiphy->timer_clk_rate);
+ 
+ 	val = CSIPHY_3PH_CMN_CSI_COMMON_CTRL5_CLK_ENABLE;
+ 	for (i = 0; i < c->num_data; i++)
+@@ -1267,6 +1232,9 @@
+ }
+ 
+ const struct csiphy_hw_ops csiphy_ops_3ph_1_0 = {
++	.settle_ns = 85,
++	.settle_ui = 6,
++	.settle_offset = 6,
+ 	.get_lane_mask = csiphy_get_lane_mask,
+ 	.hw_version_read = csiphy_hw_version_read,
+ 	.reset = csiphy_reset,
