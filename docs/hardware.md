@@ -195,8 +195,9 @@ register update. RDI0–2 use offsets `0x9a70`, `0x9c70` and `0x9e70`.
 Lite skips this step. Existing platforms without epoch offsets skip it too.
 This follows the [OnePlus SM8350 RDI startup sequence](https://github.com/LineageOS/android_kernel_oneplus_sm8350/blob/lineage-24.0/techpack/camera/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/vfe_top/cam_vfe_camif_lite_ver3.c#L278-L324)
 and the [580 resource table](https://github.com/LineageOS/android_kernel_oneplus_sm8350/blob/lineage-24.0/techpack/camera/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/vfe17x/cam_vfe580.h#L43-L77).
-The Sony kernel snapshot used for the clock comparison lacks these VFE
-sources. This sequence still needs verification on the Xperia.
+The Sony XQ-BC52 vendor module confirms the three epoch offsets,
+zero epoch values and update masks 2, 4 and 8 through the relocations
+of `vfe580_rdi_hw_info_arr`. Hardware capture remains untested.
 
 Stopping a line disables its write master, clears the active buffer
 count and removes the channel mapping under one output lock. The 480
@@ -253,19 +254,29 @@ bandwidth among the three memory paths.
 
 | Startup path | Average (kB/s) | Peak (kB/s) |
 | --- | ---: | ---: |
-| cam_ahb | 0 | 76,800 |
+| cam_ahb | 0 | 76 |
 | cam_hf_0_mnoc | 10,640,000 | 10,640,000 |
 | Both SF paths | 0 | 0 |
 
-These are provisional single-VFE startup values. The HF estimate uses
-the [SM8350 VFE startup request](https://github.com/LineageOS/android_kernel_oneplus_sm8350/blob/lineage-24.0/techpack/camera/drivers/cam_isp/isp_hw_mgr/isp_hw/vfe_hw/cam_vfe_soc.c#L249-L266)
-of 10,640,000,000 bytes/s. The AHB peak uses the Sony low-SVS
-`cam-ahb-bw-KBps` value directly in Linux ICC units. The
-[OnePlus ICC adapter](https://github.com/LineageOS/android_kernel_oneplus_sm8350/blob/lineage-24.0/techpack/camera/drivers/cam_utils/cam_soc_icc.c#L34-L64)
-divides even the indexed AHB pair by 1,000. Applying that conversion
-to the Sony table would give 76 kB/s. Verify the units on the Xperia
-before enabling this profile. Shared clock rates, bandwidth scaling
-during capture and concurrent streams still need validation.
+The values model one VFE starting with no other camera client.
+The reference is the XQ-BC52 stock vendor module `/lib/modules/camera.ko`
+from Sony build `61.2.A.0.472A` (SHA256
+`f6d8f9b741cfb89224c708f7f83ba8a9100ea19ad1e78c82485a1c3430e50972`).
+It is not distributed with this project.
+
+- `cam_vfe_enable_soc_resources` requests AHB index 2 and sets the
+  CAMNOC, average and peak bandwidth inputs to 10,640,000,000 bytes/s.
+- `cam_cpas_get_custom_dt_info` stores the indexed AHB pairs directly.
+  Despite the `cam-ahb-bw-KBps` property name, the Sony module divides
+  both numbers by 1,000 in `cam_soc_bus_client_update_request`.
+  Index 2 therefore yields a peak of 76 kB/s. The eight peak values
+  passed to `icc_set_bw` are 0, 76, 76, 150, 150, 300, 300 and 300.
+- `cam_soc_bus_client_update_bw` uses the same integer division for
+  dynamic requests. Linux uses `Bps_to_icc` with a 64-bit HF input.
+  The CAMSS tests check the resulting requests and rollback at each path.
+
+These are API arguments derived from the stock code. Actual throughput,
+clock rates and simultaneous streams still require hardware validation.
 
 The CAMSS runtime PM callbacks roll back earlier path votes if a later
 one fails. A failed clock suspend also restores the active votes and

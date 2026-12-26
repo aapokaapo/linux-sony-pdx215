@@ -126,7 +126,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss-vfe.h b/drivers/media/platf
 diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
 --- a/drivers/media/platform/qcom/camss/camss.c
 +++ b/drivers/media/platform/qcom/camss/camss.c
-@@ -2203,6 +2203,138 @@
+@@ -2203,6 +2203,139 @@
  	},
  };
  
@@ -233,11 +233,12 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
 +static const struct resources_icc icc_res_sm8350[] = {
 +	{
 +		.name = "cam_ahb",
-+		.icc_bw_tbl.peak = 76800,
++		/* Sony divides the low-SVS DT value by 1000 despite its KBps label. */
++		.icc_bw_tbl.peak = Bps_to_icc(76800),
 +	}, {
 +		.name = "cam_hf_0_mnoc",
-+		.icc_bw_tbl.avg = 10640000,
-+		.icc_bw_tbl.peak = 10640000,
++		.icc_bw_tbl.avg = Bps_to_icc(10640000000ULL),
++		.icc_bw_tbl.peak = Bps_to_icc(10640000000ULL),
 +	}, {
 +		.name = "cam_sf_0_mnoc",
 +	}, {
@@ -265,7 +266,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  static const struct camss_subdev_resources csiphy_res_8250[] = {
  	/* CSIPHY0 */
  	{
-@@ -2322,6 +2454,7 @@
+@@ -2322,6 +2455,7 @@
  		.interrupt = { "csid0" },
  		.csid = {
  			.id = 0,
@@ -273,7 +274,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
  			.parent_dev_ops = &vfe_parent_dev_ops,
-@@ -2341,6 +2474,7 @@
+@@ -2341,6 +2475,7 @@
  		.interrupt = { "csid1" },
  		.csid = {
  			.id = 1,
@@ -281,7 +282,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
  			.parent_dev_ops = &vfe_parent_dev_ops,
-@@ -2359,6 +2493,7 @@
+@@ -2359,6 +2494,7 @@
  		.interrupt = { "csid2" },
  		.csid = {
  			.id = 2,
@@ -289,7 +290,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.is_lite = true,
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
-@@ -2378,6 +2513,7 @@
+@@ -2378,6 +2514,7 @@
  		.interrupt = { "csid3" },
  		.csid = {
  			.id = 3,
@@ -297,7 +298,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  			.is_lite = true,
  			.frame_sync_en = true,
  			.hw_ops = &csid_ops_gen2,
-@@ -5935,7 +6071,10 @@
+@@ -5935,7 +6072,10 @@
  static int camss_icc_get(struct camss *camss)
  {
  	const struct resources_icc *icc_res;
@@ -309,7 +310,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  
  	icc_res = camss->res->icc_res;
  
-@@ -6487,32 +6626,61 @@
+@@ -6487,32 +6627,61 @@
  
  #define CAMSS_CPU_LATENCY_US	300
  
@@ -384,7 +385,7 @@ diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/
  	int ret;
  
  #if IS_ENABLED(CONFIG_PM_CLK)
-@@ -6521,20 +6689,18 @@
+@@ -6521,20 +6690,18 @@
  		return ret;
  #endif
  

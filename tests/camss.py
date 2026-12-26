@@ -139,7 +139,7 @@ int main(void)
     assert(!r.pm_clks[7] && r.icc_path_num == 4);
     for (int i=0; i<4; i++) {
         assert(r.icc_res[i].icc_bw_tbl.avg == (i==1 ? 10640000 : 0));
-        assert(r.icc_res[i].icc_bw_tbl.peak == (i==1 ? 10640000 : i==0 ? 76800 : 0));
+        assert(r.icc_res[i].icc_bw_tbl.peak == (i==1 ? 10640000 : i==0 ? 76 : 0));
     }
     for (fail_get=0; fail_get<=4; fail_get++) {
         get_calls = 0;
@@ -261,19 +261,23 @@ pm_stub = r'''
 #define dev_get_drvdata(d) ((d)->camss)
 #define dev_err(...) (errors++)
 struct icc_bw_tbl { unsigned avg, peak; };
-struct resources_icc { struct icc_bw_tbl icc_bw_tbl; };
+struct resources_icc { const char *name; struct icc_bw_tbl icc_bw_tbl; };
 struct resources { int icc_path_num; struct resources_icc icc_res[4]; };
 struct camss { struct resources *res; int icc_path[4], cpu_latency; };
 struct device { struct camss *camss; };
 static int errors, fail_at, fail_again, calls, clk_error, clocks, active[4];
+static bool sony;
+static struct icc_bw_tbl applied[4];
 static int icc_set_bw(int path, unsigned avg, unsigned peak)
 {
     assert(path>=0 && path<4);
     assert(!CONFIG_PM_CLK || clocks);
-    assert((!avg && !peak) || (avg==10+path && peak==20+path));
+    if (!sony)
+        assert((!avg && !peak) || (avg==10+path && peak==20+path));
     calls++;
     if (calls==fail_at || calls==fail_again)
         return -EIO;
+    applied[path] = (struct icc_bw_tbl){avg, peak};
     active[path] = !!peak;
     return 0;
 }
@@ -297,6 +301,14 @@ static int pm_clk_suspend(struct device *d)
 #endif
 '''
 pm_test = r'''
+static void check_sony(bool enabled)
+{
+    assert(applied[0].avg == 0 && applied[0].peak == (enabled ? 76 : 0));
+    assert(applied[1].avg == (enabled ? 10640000 : 0));
+    assert(applied[1].peak == applied[1].avg);
+    for (int i = 2; i < 4; i++)
+        assert(!applied[i].avg && !applied[i].peak);
+}
 static void check(struct camss *c, int on)
 {
     assert(c->cpu_latency == on * CAMSS_CPU_LATENCY_US);
@@ -357,6 +369,27 @@ int main(void)
     assert(!camss_runtime_resume(&dev));
     assert(!camss_runtime_suspend(&dev));
     check(&cam, 0);
+
+    /* AHB is peak-only and both SF paths stay idle during raw startup. */
+    sony = true;
+    for (int i = 0; i < 4; i++)
+        res.icc_res[i] = icc_res_sm8350[i];
+    for (int i = 1; i <= 4; i++) {
+        calls = 0;
+        fail_at = i;
+        assert(camss_runtime_resume(&dev) == -EIO);
+        check_sony(false);
+        fail_at = 0;
+        assert(!camss_runtime_resume(&dev));
+        check_sony(true);
+        calls = 0;
+        fail_at = i;
+        assert(camss_runtime_suspend(&dev) == -EIO);
+        check_sony(true);
+        fail_at = 0;
+        assert(!camss_runtime_suspend(&dev));
+        check_sony(false);
+    }
 }
 '''
 
@@ -409,19 +442,25 @@ with tempfile.TemporaryDirectory() as tmp:
     start = core.index('static int csid_set_clock_rates(')
     clocks = core[start:core.index('\n}', start) + 2]
     platform = (work / 'camss.c').read_text()
+    header = (source / 'include/linux/interconnect.h').read_text()
+    conversion, = [line for line in header.splitlines() if line.startswith('#define Bps_to_icc(')]
+    conversion += '\n'
+    start = platform.index('static const struct resources_icc icc_res_sm8350')
+    votes = platform[start:platform.index('\n};', start) + 3]
     start = platform.index('static int camss_icc_get(')
     acquire = platform[start:platform.index('\n}', start) + 2]
     exe = work / 'camss'
     subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-o', exe],
-                   input=stub + table + acquire + clocks + helper + test, text=True, check=True)
+                   input=conversion + stub + table + acquire + clocks + helper + test, text=True, check=True)
     subprocess.run([exe], check=True)
     start = platform.index('static int camss_vote_path(')
     pm = platform[start:platform.index('static const struct dev_pm_ops camss_pm_ops', start)]
     for enabled in (0, 1):
         subprocess.run(['cc', '-Wall', '-Werror', f'-DCONFIG_PM_CLK={enabled}',
                         '-x', 'c', '-', '-o', exe],
-                       input=pm_stub + pm + pm_test, text=True, check=True)
+                       input=conversion + pm_stub + votes + pm + pm_test, text=True, check=True)
         subprocess.run([exe], check=True)
+print('Sony VFE startup: AHB 0/76, HF 10640000/10640000 kB/s, SF idle, rollback OK')
 print('SM8350: seven PM clocks, four ICC votes, lookup failures and path bounds OK')
 print('CAMSS runtime PM: 0–4 interconnects, clock failures and vote rollback OK')
 print('CAMSS: six PHY and five CSID/VFE pairs, clock errors, named CSID, 4 Titan 480 and 5 Titan 580 windows and parent errors OK')
