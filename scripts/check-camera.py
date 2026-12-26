@@ -214,11 +214,24 @@ def check_power(read, cells):
                     raise ValueError(f'{source} cannot supply {ldo} at maximum voltage')
 
     sensor = symbol('sony_camera_module_2')
-    if cells(sensor, 'cam_vdig-supply') != (handle('pm8008j_l1'),):
-        raise ValueError('Unexpected SUN08BS0 digital supply')
     step = sensor + '/SUN08BS0/power_on'
-    if cells(step, 'cam_vdig')[1] != 1200:
-        raise ValueError('Unexpected SUN08BS0 digital voltage')
+    # PM8008i L7 may reset to 2800 mV, above the sensor's 1800 mV I/O setting.
+    rails = {
+        'cam_vio': ('pm8008i_l7', (1, 1800, 0, 1000)),
+        'cam_vana': ('pm8008i_l6', (2, 2800, 0, 1000)),
+        'cam_vdig': ('pm8008j_l1', (0, 1200, 0, 13500)),
+    }
+    if read('-ts', step, 'commands') != [*rails, 'cam_clk', 'gpio_reset', 'exit']:
+        raise ValueError('Unexpected SUN08BS0 power sequence')
+    for supply, (provider, command) in rails.items():
+        if cells(sensor, supply + '-supply') != (handle(provider),):
+            raise ValueError(f'Unexpected SUN08BS0 {supply} supply')
+        if cells(step, supply) != command:
+            raise ValueError(f'Unexpected SUN08BS0 {supply} power command')
+        minimum, = cells(symbol(provider), 'regulator-min-microvolt')
+        maximum, = cells(symbol(provider), 'regulator-max-microvolt')
+        if not minimum <= command[1] * 1000 <= maximum:
+            raise ValueError(f'SUN08BS0 {supply} outside {provider} limits')
 
 
 def providers(path, symbols):

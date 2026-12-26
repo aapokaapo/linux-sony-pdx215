@@ -138,8 +138,19 @@ outputs disabled. L1 was programmed for 1200 mV. L2 was also set to
 1200 mV (Sony maximum 1056 mV) and L5 to 1800 mV (Sony minimum 2696 mV).
 These are stored setpoints. Measuring output voltage requires a separate
 test. Linux can apply voltage constraints during registration even when
-an output is disabled. For initial L1 testing, omit constraints for
-unrelated outputs and compare their registers before and after probe.
+an output is disabled. On a subsequent boot, the regulator-only driver
+registered all seven
+outputs. All stayed disabled and their voltage settings were unchanged.
+The test device tree described L1 with its dropout and no voltage limits.
+
+With the sensor reset lines low, briefly releasing PM8008i reset allowed
+reads at both addresses. All outputs were disabled. **L7 was programmed
+for 2800 mV, while SUN08BS0 requires 1800 mV on its I/O supply.** Before
+enabling L7, program 1800 mV and verify the setting while disabled.
+Sony orders the supplies as PM8008i L7 (I/O), PM8008i L6 (analog, 2800 mV)
+and PM8008j L1 (digital, 1200 mV). The offline checker verifies all three
+providers, voltage limits, commands and order. The handset test did not
+power the sensor or read its ID.
 
 The merged-tree check verifies the fourteen Sony dropout values and
 compares each regulator's maximum output plus dropout with the maximum
