@@ -54,7 +54,7 @@ address in the device tree.
 | Function | Kernel implementation | What remains to verify |
 | --- | --- | --- |
 | Bluetooth | QCA HCI over GENI UART18 with CTS/RFR, WCN6855 shared power sequencing, BR/EDR, LE, HID, RFCOMM and PAN | Verify board-specific calibration, cold power-on, pairing, suspend and concurrent transfers. |
-| NFC | SN1X0 at I2C15 address 0x28 using the generic NXP NCI transport with the Sony rising-edge IRQ | Confirm CORE_RESET, CORE_INIT and tag reads. No secure element, payment support or firmware update procedure. |
+| NFC | SN1X0 at I2C15 address 0x28 using the generic NXP NCI transport with the Sony rising-edge IRQ | Controller initialization, physical tag detection and shutdown verified on an XQ-BC52 development build. Tag contents, secure elements, payments and firmware updates remain untested. |
 | USB-C DisplayPort | MSM DP, QMP combo PHY, GPIO SBU mux and DP Alt Mode, initially two lanes | Monitor hotplug, AUX readout, native modes and USB 3 traffic. DP audio has no sound-card route yet. |
 | Wired audio | WCD938x headphone playback on MultiMedia1, headset and internal microphone capture on MultiMedia2 | Tested wired stereo channel order and capture on an XQ-BC52 development build. Use a matching ALSA UCM profile. |
 | Internal speakers | Senary MI2S and two CS35L41 codecs with shared fault handling | Experimental low-level stereo verified on a provisioned XQ-BC52. Both outputs default to off. |
