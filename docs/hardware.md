@@ -122,14 +122,24 @@ uses addresses 0x08/0x09 and reset GPIO 6. PM8008j uses 0x0c/0x0d
 and reset GPIO 167. Both reset lines are driven high by Sony pinctrl.
 PM8008j L1/L2 use PM8350 S12. The other input groups on both chips use
 PM8350c BOB. Linux names the IRQ lines on GPIOs 116 and 165, but the
-Sony nodes lack interrupt trigger information. Confirm the trigger
-before declaring the PMICs. The upstream driver requires an IRQ and
-claims the second I2C address itself.
+Sony nodes lack interrupt trigger information. Pull-ups alone do not
+establish polarity or trigger type. The upstream MFD claims the second
+I2C address itself, so describe only the primary address in Linux.
 
 The PM8008 MFD and regulator drivers are built in. There are no active
-PM8008 nodes. Sony sets both interrupt pins as inputs with pull-ups.
-That does not establish the interrupt trigger. The seven PM8008 examples
-in the pinned kernel use rising edges on other boards.
+PM8008 nodes. A local patch allows a board to describe only the regulators
+when it supplies no interrupt. This mode registers no IRQ domain, GPIO
+controller or temperature alarm. An unresolved interrupt declaration
+still fails probe. Boards with a working interrupt retain both MFD cells.
+Confirm the wiring before enabling interrupt-dependent functions.
+
+A read-only check on one Xperia found PM8008j accessible with all seven
+outputs disabled. L1 was programmed for 1200 mV. L2 was also set to
+1200 mV (Sony maximum 1056 mV) and L5 to 1800 mV (Sony minimum 2696 mV).
+These are stored setpoints. Measuring output voltage requires a separate
+test. Linux can apply voltage constraints during registration even when
+an output is disabled. For initial L1 testing, omit constraints for
+unrelated outputs and compare their registers before and after probe.
 
 The merged-tree check verifies the fourteen Sony dropout values and
 compares each regulator's maximum output plus dropout with the maximum

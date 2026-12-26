@@ -1,3 +1,72 @@
+diff --git a/drivers/mfd/qcom-pm8008.c b/drivers/mfd/qcom-pm8008.c
+--- a/drivers/mfd/qcom-pm8008.c
++++ b/drivers/mfd/qcom-pm8008.c
+@@ -165,9 +165,14 @@
+ 	DEFINE_RES_IRQ(PM8008_IRQ_TEMP_ALARM),
+ };
+ 
++enum pm8008_cell_id {
++	PM8008_CELL_REGULATOR,
++	PM8008_CELL_TEMP_ALARM,
++};
++
+ static const struct mfd_cell pm8008_cells[] = {
+-	MFD_CELL_NAME("pm8008-regulator"),
+-	MFD_CELL_RES("qpnp-temp-alarm", pm8008_temp_res),
++	[PM8008_CELL_REGULATOR] = MFD_CELL_NAME("pm8008-regulator"),
++	[PM8008_CELL_TEMP_ALARM] = MFD_CELL_RES("qpnp-temp-alarm", pm8008_temp_res),
+ };
+ 
+ static void devm_irq_domain_fwnode_release(void *data)
+@@ -175,6 +180,26 @@
+ 	struct fwnode_handle *fwnode = data;
+ 
+ 	irq_domain_free_fwnode(fwnode);
++}
++
++static bool pm8008_regulators_only(struct device_node *np)
++{
++	struct device_node *child;
++
++	/* Never silently downgrade a declared but unresolved IRQ. */
++	if (!np || of_property_present(np, "interrupts") ||
++	    of_property_present(np, "interrupts-extended") ||
++	    of_property_present(np, "interrupt-controller") ||
++	    of_property_present(np, "#thermal-sensor-cells") ||
++	    of_property_present(np, "gpio-controller"))
++		return false;
++
++	child = of_get_available_child_by_name(np, "regulators");
++	if (!child)
++		return false;
++	of_node_put(child);
++
++	return true;
+ }
+ 
+ static int pm8008_probe(struct i2c_client *client)
+@@ -188,6 +213,9 @@
+ 	char *name;
+ 	int ret;
+ 
++	if (!client->irq && !pm8008_regulators_only(dev->of_node))
++		return dev_err_probe(dev, -EINVAL, "missing PM8008 interrupt\n");
++
+ 	dummy = devm_i2c_new_dummy_device(dev, client->adapter, client->addr + 1);
+ 	if (IS_ERR(dummy)) {
+ 		ret = PTR_ERR(dummy);
+@@ -217,6 +245,11 @@
+ 	 * for a millisecond for now anyway.
+ 	 */
+ 	usleep_range(1000, 2000);
++
++	if (!client->irq)
++		return devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO,
++					    &pm8008_cells[PM8008_CELL_REGULATOR],
++					    1, NULL, 0, NULL);
+ 
+ 	name = devm_kasprintf(dev, GFP_KERNEL, "%pOF-internal", dev->of_node);
+ 	if (!name)
 diff --git a/drivers/regulator/qcom-pm8008-regulator.c b/drivers/regulator/qcom-pm8008-regulator.c
 --- a/drivers/regulator/qcom-pm8008-regulator.c
 +++ b/drivers/regulator/qcom-pm8008-regulator.c

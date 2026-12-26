@@ -58,3 +58,56 @@ with tempfile.TemporaryDirectory() as tmp:
                    input=stub + callback + test, text=True, check=True)
     subprocess.run([exe], check=True)
 print('PM8008 per-LDO headroom, bounds, defaults and malformed DT inputs OK')
+
+# Include unchanged context as the closing brace may be shared with a hunk.
+source = '\n'.join(line[1:] for line in patch.read_text().splitlines()
+                   if line.startswith((' ', '+')))
+start = source.index('static bool pm8008_regulators_only')
+guard = source[start:source.index('\n}', start) + 2]
+assert 'if (!client->irq && !pm8008_regulators_only(dev->of_node))' in source
+assert '&pm8008_cells[PM8008_CELL_REGULATOR],' in source
+stub = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <string.h>
+struct device_node { const char *prop; bool available; };
+static int refs;
+static bool of_property_present(struct device_node *np, const char *name)
+{
+    return !strcmp(np->prop, name);
+}
+static struct device_node *of_get_available_child_by_name(struct device_node *np,
+                                                          const char *name)
+{
+    assert(!strcmp(name, "regulators"));
+    if (!np->available)
+        return NULL;
+    refs++;
+    return np;
+}
+static void of_node_put(struct device_node *np) { assert(np); refs--; }
+'''
+test = r'''
+int main(void)
+{
+    struct device_node np = {"", false};
+    const char *blocked[] = {"interrupts", "interrupts-extended",
+                             "interrupt-controller", "#thermal-sensor-cells",
+                             "gpio-controller"};
+    assert(!pm8008_regulators_only(NULL));
+    assert(!pm8008_regulators_only(&np));
+    np.available = true;
+    assert(pm8008_regulators_only(&np));
+    for (unsigned i = 0; i < sizeof(blocked)/sizeof(blocked[0]); ++i) {
+        np.prop = blocked[i];
+        assert(!pm8008_regulators_only(&np));
+    }
+    assert(refs == 0);
+}
+'''
+with tempfile.TemporaryDirectory() as tmp:
+    exe = Path(tmp) / 'irq'
+    subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-o', exe],
+                   input=stub + guard + test, text=True, check=True)
+    subprocess.run([exe], check=True)
+print('PM8008 regulator-only mode rejects unresolved interrupts and IRQ users')

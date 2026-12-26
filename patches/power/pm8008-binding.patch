@@ -1,7 +1,7 @@
 diff --git a/Documentation/devicetree/bindings/mfd/qcom,pm8008.yaml b/Documentation/devicetree/bindings/mfd/qcom,pm8008.yaml
 --- a/Documentation/devicetree/bindings/mfd/qcom,pm8008.yaml
 +++ b/Documentation/devicetree/bindings/mfd/qcom,pm8008.yaml
-@@ -83,6 +83,13 @@
+@@ -83,23 +83,49 @@
        "^ldo[1-7]$":
          type: object
          $ref: /schemas/regulator/regulator.yaml#
@@ -15,7 +15,50 @@ diff --git a/Documentation/devicetree/bindings/mfd/qcom,pm8008.yaml b/Documentat
          unevaluatedProperties: false
  
  required:
-@@ -146,6 +153,7 @@
+   - compatible
+   - reg
+-  - interrupts
+   - vdd-l1-l2-supply
+   - vdd-l3-l4-supply
+   - vdd-l5-supply
+   - vdd-l6-supply
+   - vdd-l7-supply
+-  - gpio-controller
+-  - "#gpio-cells"
+-  - gpio-ranges
+-  - interrupt-controller
+-  - "#interrupt-cells"
+-  - "#thermal-sensor-cells"
++
++if:
++  required:
++    - interrupts
++then:
++  required:
++    - gpio-controller
++    - "#gpio-cells"
++    - gpio-ranges
++    - interrupt-controller
++    - "#interrupt-cells"
++    - "#thermal-sensor-cells"
++else:
++  description: |
++    Boards without a described interrupt can use the LDOs alone.
++    GPIO and temperature alarm functions require an interrupt.
++  required:
++    - regulators
++  properties:
++    gpio-controller: false
++    "#gpio-cells": false
++    gpio-ranges: false
++    interrupt-controller: false
++    "#interrupt-cells": false
++    "#thermal-sensor-cells": false
++    pinctrl: false
+ 
+ additionalProperties: false
+ 
+@@ -146,6 +172,7 @@
          regulators {
            ldo1 {
              regulator-name = "vreg_l1";
