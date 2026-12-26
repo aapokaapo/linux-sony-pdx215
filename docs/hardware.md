@@ -493,10 +493,21 @@ read still stops the pair. Never reuse calibration from another handset.
 The two `Protected Speaker Switch` controls request playback while the
 pair is idle. Both must be enabled. Preparing a PCM stream leaves both
 outputs muted. The playback trigger verifies the two DSPs and receivers,
-enables both output stages at mute and reads them back before applying
-the requested digital attenuation. Analog gain stays at index zero.
+then sets the analog gain to the Sony regular stereo index of 18 on
+both channels while muted. Both gain fields must read back correctly
+before either output stage can turn on. The guard checks the same
+fields throughout playback. Shutdown disables the outputs and restores
+index zero, including after a partially completed start. This is a
+higher gain than earlier builds. Begin at a low playback level and
+check the mixer before playing any audio. The handset and low-latency
+routes use different settings and are outside this stereo test.
 Pause, suspend, stop and teardown isolate both channels. The ordinary
 DAPM speaker pins stay disconnected by design.
+
+An XQ-BC52 development kernel completed a 16-second stereo check at
+level 20 with the PipeWire sink at 100%. Both analog controls read 18
+during playback and zero after suspend. No speaker fault interrupt
+occurred. This check does not validate limiting at high output levels.
 
 The shared ALSA control `Protected Speaker Playback Volume` ranges from
 0 (digital mute) to 43 (0 dB). Levels 1 through 43 use 2 dB steps.

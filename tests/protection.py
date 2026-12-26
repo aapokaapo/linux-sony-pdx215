@@ -35,7 +35,7 @@ typedef unsigned u32;
 #define work_struct delayed_work
 static unsigned long jiffies;
 struct delayed_work { unsigned delay; };
-struct bus { unsigned gain, mask, ack; bool off; };
+struct regmap { unsigned gain, mask, ack, analog, power; bool off; };
 struct cs_dsp { unsigned temp, exc, mute; };
 static unsigned warnings;
 #define dev_warn_ratelimited(...) ((void)warnings++)
@@ -48,15 +48,34 @@ static int cs35l41_pdx_read_status(struct cs_dsp *d, const char *name, unsigned 
 }
 struct cs35l41_private {
     u32 pdx_exc_count;
-    struct bus *regmap;
+    struct regmap *regmap;
     struct { bool fixed_firmware; struct cs_dsp cs_dsp; } dsp;
     struct delayed_work *pdx_urgent;
-    bool pdx_blocked, pdx_powered, pdx_output;
+    bool pdx_requested, pdx_blocked, pdx_powered, pdx_output;
     unsigned pdx_applied, pdx_volume;
 };
-static int regmap_write(struct bus *b, unsigned reg, unsigned val)
+static struct regmap bus[2];
+static struct regmap *dropped;
+static int regmap_update_bits(struct regmap *b, unsigned reg, unsigned mask, unsigned val)
 {
-    if (reg==CS35L41_IRQ1_MASK1) b->mask=val;
+    assert(!bus[0].power && !bus[1].power);
+    assert(reg==CS35L41_AMP_GAIN_CTRL && mask==0x3e0 && val==(18U<<5));
+    if (b!=dropped) b->analog=val;
+    return 0;
+}
+static int regmap_read_bypassed(struct regmap *b, unsigned reg, unsigned *out)
+{
+    if (reg==CS35L41_SP_ENABLES) *out=CS35L41_ASP_RX1_EN_MASK;
+    else if (reg==CS35L41_AMP_GAIN_CTRL) *out=b->analog;
+    else { assert(reg==CS35L41_PWR_CTRL2); *out=b->power; }
+    return 0;
+}
+static int regmap_write(struct regmap *b, unsigned reg, unsigned val)
+{
+    if (reg==CS35L41_PWR_CTRL2) {
+        assert(bus[0].analog==(18U<<5) && bus[1].analog==(18U<<5));
+        b->power=val;
+    } else if (reg==CS35L41_IRQ1_MASK1) b->mask=val;
     else if (reg==CS35L41_IRQ1_STATUS1) {
         assert(b->mask==~0U);
         b->ack=val;
@@ -66,18 +85,20 @@ static int regmap_write(struct bus *b, unsigned reg, unsigned val)
     }
     return 0;
 }
-static struct bus bus[2];
 static int cs35l41_pdx_stop(struct cs35l41_private *a)
 {
     assert(bus[0].off && bus[1].off);
     a->pdx_powered=false;
     return 0;
 }
-static int cs35l41_pdx_quiet(struct bus *b, unsigned r, unsigned mask, unsigned v, unsigned old)
+static int cs35l41_pdx_quiet(struct regmap *b, unsigned r, unsigned mask, unsigned v, unsigned old)
 {
     if (r==CS35L41_PWR_CTRL2) {
         assert(!v && old==CS35L41_AMP_EN_MASK);
         b->off=true;
+    } else if (r==CS35L41_AMP_GAIN_CTRL) {
+        assert(b->off && !v && old==(18U<<5) && (b->analog & mask)==old);
+        b->analog=v;
     } else {
         assert(b->off && (b->gain & mask)==old);
         b->gain=v;
@@ -107,12 +128,18 @@ int main(void)
         struct cs35l41_private a[2]={0};
         struct cs35l41_pdx_monitor m={.amps={a,a+1},.armed=true};
         for (int i=0;i<2;i++) {
-            bus[i]=(struct bus){0};
+            bus[i]=(struct regmap){0};
+            a[i].pdx_requested=true;
             a[i].regmap=&bus[i];
             a[i].pdx_powered=a[i].dsp.fixed_firmware=true;
         }
         jiffies=~0UL-1000;
-        assert(!cs35l41_pdx_volume(&m,1));
+        dropped=&bus[side];
+        assert(cs35l41_pdx_play(&m)==-EIO);
+        assert(!bus[0].power && !bus[1].power);
+        dropped=NULL;
+        a[0].pdx_volume=1;
+        assert(!cs35l41_pdx_play(&m));
         assert(cs35l41_pdx_volume(&m,44)==-EINVAL);
         assert(cs35l41_pdx_volume(&m,~0U)==-EINVAL);
         a[0].pdx_volume=43;
@@ -142,6 +169,7 @@ int main(void)
         cs35l41_pdx_watch(&m.work);
         assert(m.error && !m.xrun.delay && !m.armed);
         assert(!a[0].pdx_powered && !a[1].pdx_powered);
+        assert(!bus[0].analog && !bus[1].analog);
         cs35l41_pdx_disarm_irq(&m);
         cs35l41_pdx_trip(a+side);
         assert(m.work.delay==~0U);
@@ -166,11 +194,14 @@ def program(tree):
     body = (section("#define CS35L41_PDX_FAULTS", "static irqreturn_t cs35l41_irq")
             + section("#define CS35L41_PDX_UNITY", "static int cs35l41_stereo_get")
             + section("#define CS35L41_PDX_MUTE", "#define CS35L41_PDX_BOOST")
+            + section("#define CS35L41_PDX_BOOST", "static int cs35l41_pdx_guard")
             + section("struct cs35l41_pdx_monitor {", "/* GPIO37")
             + section("static int cs35l41_pdx_quiesce", "/* Require an explicit")
             + section("static unsigned long cs35l41_pdx_next_step", "/*\n * STOP")
             + section("static int cs35l41_pdx_volume", "static void cs35l41_pdx_detach"))
+    body += section("static int cs35l41_pdx_play(", "static int cs35l41_pdx_transition")
     code = (directory / "cs35l41.h").read_text()
+    body = section("#define CS35L41_PDX_FEEDBACK", "#define CS35L41_PDX_MBOX_REPLY") + body
     body += section("static inline int cs35l41_pdx_check_limits", "/* Keep the DSP-owned mask")
     header = (src / "include/sound/cs35l41.h").read_text()
     macros = [line for line in header.splitlines() if line.startswith("#define CS35L41_")
