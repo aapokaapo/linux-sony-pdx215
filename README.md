@@ -46,6 +46,25 @@ separate ALSA frontends. Experimental low-level stereo playback requires
 the Sony protection profiles and the handset's factory calibration.
 See the [hardware plan and test status](docs/hardware.md) for per-device limits.
 
+## Empty battery fallback (experimental)
+
+Keep an early low-battery shutdown policy in userspace. On PDX215, the
+battery care worker also requests an orderly shutdown via `/sbin/poweroff`
+if two sampling rounds 10–20 seconds apart report all of the following:
+
+- The battery is present and the **raw** capacity in hundredths of a percent
+  is zero. A rounded or truncated display reading of 0% is insufficient.
+- The battery is discharging or not charging.
+- USB and wireless power are both offline.
+
+An unsuccessful check clears the confirmation. The fallback needs the
+SM8350 battery service, the Sony care worker and a working userspace
+poweroff helper. It does not force a hard power cut, change PMIC limits or
+select wake sources. It cannot cover a brownout, a gauge that holds at 1%,
+or resets before Linux starts. Physical shutdown and power-on testing
+is pending. Run `python3 -B tests/low_battery.py` from this directory
+to exercise the driver predicates with simulated replies.
+
 ## Contributing
 
 Start with the [contribution guide](CONTRIBUTING.md) for host tests, patch checks and
